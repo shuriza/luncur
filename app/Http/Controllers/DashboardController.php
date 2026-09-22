@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Deployment;
 use App\Models\Project;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -9,40 +10,93 @@ use Inertia\Response;
 
 class DashboardController extends Controller
 {
+    /** @var list<string> */
+    private const SORTS = ['updated', 'created', 'name', 'deployments'];
+
     public function __invoke(Request $request): Response
     {
+        $user = $request->user();
         $query = trim((string) $request->query('q', ''));
+        $status = (string) $request->query('status', 'all');
+        $sort = (string) $request->query('sort', 'updated');
+        $perPage = (int) $request->query('per_page', 12);
 
-        $projects = $request->user()
-            ->projects()
-            ->with('currentDeployment')
+        if (! in_array($status, ['all', 'published', 'draft', 'suspended'], true)) {
+            $status = 'all';
+        }
+
+        if (! in_array($sort, self::SORTS, true)) {
+            $sort = 'updated';
+        }
+
+        $perPage = in_array($perPage, [12, 24, 48], true) ? $perPage : 12;
+
+        $builder = $user->projects()
+            ->with('workingDeployment')
+            ->with('publishedRelease.deployment')
             ->withCount('deployments')
-            ->when($query !== '', fn ($builder) => $builder->where(function ($search) use ($query): void {
+            ->when($query !== '', fn ($inner) => $inner->where(function ($search) use ($query): void {
                 $search->where('name', 'like', "%{$query}%")
                     ->orWhere('slug', 'like', "%{$query}%");
             }))
-            ->latest('updated_at')
-            ->get()
-            ->map(fn (Project $project): array => [
-                'id' => $project->id,
-                'name' => $project->name,
-                'slug' => $project->slug,
-                'isPublished' => $project->is_published,
-                'publicUrl' => url('/s/'.$project->slug.'/'),
-                'deploymentsCount' => $project->deployments_count,
-                'fileCount' => $project->currentDeployment?->file_count ?? 0,
-                'totalSize' => $project->currentDeployment?->total_size ?? 0,
-                'updatedAt' => $project->updated_at?->toIso8601String(),
-            ]);
+            ->when($status === 'published', fn ($inner) => $inner->whereNotNull('published_release_id')->whereNull('suspended_at'))
+            ->when($status === 'draft', fn ($inner) => $inner->whereNull('published_release_id'))
+            ->when($status === 'suspended', fn ($inner) => $inner->whereNotNull('suspended_at'));
+
+        match ($sort) {
+            'created' => $builder->latest('created_at'),
+            'name' => $builder->orderBy('name'),
+            'deployments' => $builder->orderByDesc('deployments_count'),
+            default => $builder->latest('updated_at'),
+        };
+
+        $projects = $builder->paginate($perPage)->withQueryString();
 
         return Inertia::render('dashboard', [
-            'projects' => $projects,
-            'filters' => ['q' => $query],
+            'projects' => $projects->through(function (Project $project): array {
+                $working = $project->workingDeployment;
+
+                return [
+                    'id' => $project->id,
+                    'name' => $project->name,
+                    'slug' => $project->slug,
+                    'lockVersion' => $project->lock_version,
+                    'isPublished' => $project->isPublished(),
+                    'isSuspended' => $project->isSuspended(),
+                    'publicUrl' => $project->publicUrl(),
+                    'deploymentsCount' => $project->deployments_count,
+                    'fileCount' => $working === null ? 0 : $working->file_count,
+                    'totalSize' => $working === null ? 0 : $working->total_size,
+                    'publishedAt' => $project->publishedRelease?->created_at?->toIso8601String(),
+                    'updatedAt' => $project->updated_at?->toIso8601String(),
+                ];
+            }),
+            'filters' => ['q' => $query, 'status' => $status, 'sort' => $sort, 'per_page' => $perPage],
+            // The CI snippets must point at the deployment that will run them,
+            // so the base URL is derived from the request rather than hardcoded.
+            'apiBaseUrl' => url('/api'),
+            'projectChoices' => $user->projects()
+                ->orderBy('name')
+                ->get(['id', 'name'])
+                ->map(fn (Project $project): array => ['id' => $project->id, 'name' => $project->name]),
+
             'stats' => [
-                'projects' => $request->user()->projects()->count(),
-                'published' => $request->user()->projects()->where('is_published', true)->count(),
-                'deployments' => $request->user()->projects()->withCount('deployments')->get()->sum('deployments_count'),
+                'projects' => $user->projects()->count(),
+                'published' => $user->projects()->whereNotNull('published_release_id')->whereNull('suspended_at')->count(),
+                'draft' => $user->projects()->whereNull('published_release_id')->count(),
+                'deployments' => $user->projects()->withCount('deployments')->get()->sum('deployments_count'),
+                'storageBytes' => $this->storageUsage($user->id),
+                'storageLimit' => (int) config('luncur.account_storage_bytes', 1073741824),
+                'trashed' => $user->projects()->onlyTrashed()->count(),
             ],
         ]);
+    }
+
+    private function storageUsage(int $userId): int
+    {
+        return (int) Deployment::query()
+            ->join('projects', 'projects.id', '=', 'deployments.project_id')
+            ->where('projects.user_id', $userId)
+            ->sum('deployments.total_size');
     }
 }

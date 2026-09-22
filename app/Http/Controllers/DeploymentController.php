@@ -2,9 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\PublishReleaseRequest;
 use App\Http\Requests\StoreDeploymentRequest;
+use App\Jobs\ProcessDeploymentJob;
 use App\Models\Deployment;
 use App\Models\Project;
+use App\Services\DeploymentDiffService;
+use App\Services\ProjectReleaseService;
 use App\Services\SiteDeploymentService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -15,22 +19,113 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class DeploymentController extends Controller
 {
-    public function __construct(private SiteDeploymentService $deployments) {}
+    public function __construct(
+        private SiteDeploymentService $deployments,
+        private ProjectReleaseService $releases,
+        private DeploymentDiffService $diff,
+    ) {}
+
+    /**
+     * Line diff for one file between two revisions of the same project.
+     * Untrusted content is returned as data, never as markup.
+     */
+    public function diff(Request $request, Project $project, Deployment $deployment): Response
+    {
+        Gate::authorize('view', $project);
+        abort_unless($deployment->project_id === $project->id, 404);
+
+        $validated = $request->validate([
+            'base' => ['required', 'string', 'ulid'],
+            'path' => ['required', 'string', 'max:512'],
+        ]);
+
+        $base = $project->deployments()->whereKey($validated['base'])->first();
+        abort_unless($base instanceof Deployment, 404);
+
+        return Inertia::render('projects/diff', [
+            'project' => ['id' => $project->id, 'name' => $project->name, 'slug' => $project->slug],
+            'baseId' => $base->id,
+            'targetId' => $deployment->id,
+            'diff' => $this->diff->diff($project, $base, $deployment, $validated['path']),
+        ]);
+    }
 
     public function store(StoreDeploymentRequest $request, Project $project): RedirectResponse
     {
         Gate::authorize('update', $project);
-        $this->deployments->deployUpload($project, $request->user(), $request->validated('upload'));
 
-        return back()->with('success', 'Revisi baru berhasil dipublikasikan.');
+        // A queued upload returns before the archive is unpacked, so the revision
+        // is reserved now and reports `processing` until a worker finishes it.
+        if ((bool) config('luncur.queue_deployments')) {
+            dispatch(ProcessDeploymentJob::dispatchUpload(
+                project: $project,
+                actor: $request->user(),
+                upload: $request->validated('upload'),
+                expectedVersion: $request->expectedVersion(),
+            ));
+
+            return back()->with('success', 'Revisi sedang disiapkan di latar belakang.');
+        }
+
+        $this->deployments->deployUpload(
+            project: $project,
+            actor: $request->user(),
+            upload: $request->validated('upload'),
+            expectedVersion: $request->expectedVersion(),
+        );
+
+        return back()->with('success', 'Revisi baru disimpan sebagai ruang kerja. Publikasikan bila sudah siap.');
     }
 
-    public function rollback(Project $project, Deployment $deployment): RedirectResponse
+    public function publish(PublishReleaseRequest $request, Project $project, Deployment $deployment): RedirectResponse
+    {
+        Gate::authorize('publish', $project);
+
+        $this->releases->publish(
+            project: $project,
+            actor: $request->user(),
+            deployment: $deployment,
+            configuration: $request->servingConfiguration(),
+            expectedVersion: $request->expectedVersion(),
+            note: $request->validated('note'),
+        );
+
+        return back()->with('success', 'Revisi dipublikasikan.');
+    }
+
+    public function unpublish(Request $request, Project $project): RedirectResponse
+    {
+        Gate::authorize('publish', $project);
+
+        $this->releases->unpublish($project, $request->user(), $request->integer('base_version') ?: null);
+
+        return back()->with('success', 'Website dinonaktifkan dari publik.');
+    }
+
+    /**
+     * Restore a historical snapshot into the working space as a new revision.
+     */
+    public function restore(Request $request, Project $project, Deployment $deployment): RedirectResponse
     {
         Gate::authorize('update', $project);
-        $this->deployments->rollback($project, $deployment);
 
-        return back()->with('success', 'Deployment terpilih kembali aktif.');
+        $validated = $request->validate([
+            'base_version' => ['nullable', 'integer', 'min:0'],
+            'paths' => ['nullable', 'array'],
+            'paths.*' => ['string', 'max:512'],
+        ]);
+
+        $paths = $validated['paths'] ?? null;
+
+        $this->releases->restoreToWorking(
+            project: $project,
+            actor: $request->user(),
+            source: $deployment,
+            paths: $paths === [] ? null : $paths,
+            expectedVersion: $validated['base_version'] ?? null,
+        );
+
+        return back()->with('success', 'Snapshot dipulihkan ke ruang kerja.');
     }
 
     public function download(Project $project, Deployment $deployment): BinaryFileResponse
@@ -74,28 +169,34 @@ class DeploymentController extends Controller
 
             if ($status !== 'unchanged') {
                 $changes[] = [
-                    'path' => $new?->path ?? $old->path,
+                    'path' => $new === null ? $old->path : $new->path,
                     'status' => $status,
                     'beforeSize' => $old?->size,
                     'afterSize' => $new?->size,
+                    'beforeSha' => $old?->sha256,
+                    'afterSha' => $new?->sha256,
                 ];
             }
         }
 
         return Inertia::render('projects/compare', [
-            'project' => ['name' => $project->name, 'slug' => $project->slug],
+            'project' => ['id' => $project->id, 'name' => $project->name, 'slug' => $project->slug],
             'deployments' => $project->deployments()->latest('id')
                 ->get(['id', 'source', 'published_at'])
                 ->map(fn (Deployment $item): array => [
                     'id' => $item->id,
                     'source' => $item->source,
                     'publishedAt' => $item->published_at->toIso8601String(),
-                    'isCurrent' => $item->id === $project->current_deployment_id,
+                    'isCurrent' => $item->id === $project->working_deployment_id,
                 ])->values(),
             'baseId' => $base->id,
             'targetId' => $deployment->id,
             'summary' => $summary,
             'changes' => $changes,
+            // Restoring from this page is a mutation, so the page needs the
+            // version the visitor is looking at.
+            'lockVersion' => $project->lock_version,
+            'isWorkingTarget' => $deployment->id === $project->working_deployment_id,
         ]);
     }
 }

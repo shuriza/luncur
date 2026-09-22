@@ -2,21 +2,26 @@
 
 namespace App\Http\Requests;
 
+use App\Services\ProjectService;
 use App\Services\SiteDeploymentService;
-use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
-class StoreProjectRequest extends FormRequest
+class StoreProjectRequest extends ProjectMutationRequest
 {
-    public function authorize(): bool
-    {
-        return true;
-    }
-
+    /**
+     * @return array<string, array<int, mixed>>
+     */
     public function rules(): array
     {
         return [
+            ...$this->versionRules(),
             'name' => ['required', 'string', 'max:100'],
-            'slug' => ['nullable', 'string', 'max:80', 'alpha_dash:ascii', 'unique:projects,slug'],
+            'slug' => [
+                'nullable', 'string', 'max:80', 'alpha_dash:ascii',
+                Rule::notIn(ProjectService::RESERVED_SLUGS),
+                Rule::unique('projects', 'slug'),
+                Rule::unique('project_slugs', 'slug'),
+            ],
             'upload' => [
                 'required',
                 'file',
