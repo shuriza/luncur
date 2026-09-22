@@ -13,6 +13,7 @@ declare module '@inertiajs/core' {
             auth: Auth;
             flash: {
                 success: string | null;
+                shareUrl: string | null;
             };
             sidebarOpen: boolean;
             [key: string]: unknown;

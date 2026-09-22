@@ -1,29 +1,28 @@
-import { useAutoAnimate } from '@formkit/auto-animate/react';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
+import { useAutoAnimate } from '@formkit/auto-animate/react';
 import {
+    Activity,
     ArrowUpRight,
-    Check,
-    Code2,
-    FileArchive,
     FolderOpen,
-    HardDrive,
     Grid2X2,
+    HardDrive,
     LayoutList,
-    MessageCircle,
     Plus,
     Rocket,
     Search,
-    Table2,
-    UploadCloud,
+    Trash2,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import CiPanel from '@/components/ci-panel';
+import IntegrationGenerator from '@/components/integration-generator';
 import TemplateGallery from '@/components/template-gallery';
 import {
     Dialog,
     DialogContent,
     DialogDescription,
+    DialogHeader,
     DialogTitle,
     DialogTrigger,
 } from '@/components/ui/dialog';
@@ -32,24 +31,48 @@ type Project = {
     id: string;
     name: string;
     slug: string;
+    lockVersion: number;
     isPublished: boolean;
+    isSuspended: boolean;
     publicUrl: string;
     deploymentsCount: number;
     fileCount: number;
     totalSize: number;
+    publishedAt: string | null;
     updatedAt: string | null;
 };
 
+type Paginated<T> = {
+    data: T[];
+    current_page: number;
+    last_page: number;
+    total: number;
+    prev_page_url: string | null;
+    next_page_url: string | null;
+};
+
 type DashboardProps = {
-    projects: Project[];
-    filters: { q: string };
-    stats: { projects: number; published: number; deployments: number };
+    projects: Paginated<Project>;
+    filters: { q: string; status: string; sort: string; per_page: number };
+    stats: {
+        projects: number;
+        published: number;
+        draft: number;
+        deployments: number;
+        storageBytes: number;
+        storageLimit: number;
+        trashed: number;
+    };
+    apiBaseUrl: string;
+    projectChoices: { id: string; name: string }[];
 };
 
 function formatBytes(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    if (bytes < 1024 * 1024 * 1024)
+        return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
 function formatDate(value: string | null): string {
@@ -63,16 +86,22 @@ export default function Dashboard({
     projects,
     filters,
     stats,
+    apiBaseUrl,
+    projectChoices,
 }: DashboardProps) {
     const { flash } = usePage().props;
     const reduceMotion = useReducedMotion();
     const [dialogOpen, setDialogOpen] = useState(false);
-    const [view, setView] = useState<'grid' | 'list'>('grid');
+    const [view, setView] = useState<'grid' | 'list'>(() =>
+        typeof window !== 'undefined' &&
+        window.localStorage.getItem('luncur-view') === 'list'
+            ? 'list'
+            : 'grid',
+    );
     const [query, setQuery] = useState(filters.q);
     const [listRef, enableListAnimation] = useAutoAnimate<HTMLDivElement>({
         duration: 220,
     });
-    const fileInput = useRef<HTMLInputElement>(null);
     const form = useForm<{ name: string; slug: string; upload: File | null }>({
         name: '',
         slug: '',
@@ -87,16 +116,39 @@ export default function Dashboard({
         enableListAnimation(!reduceMotion);
     }, [enableListAnimation, reduceMotion]);
 
-    function search(event: FormEvent) {
-        event.preventDefault();
-        router.get('/dashboard', query ? { q: query } : {}, {
+    useEffect(() => {
+        window.localStorage.setItem('luncur-view', view);
+    }, [view]);
+
+    function applyFilters(overrides: Partial<typeof filters> = {}) {
+        const next = { ...filters, ...overrides, q: query };
+        const params: Record<string, string> = {};
+        if (next.q) params.q = next.q;
+        if (next.status !== 'all') params.status = next.status;
+        if (next.sort !== 'updated') params.sort = next.sort;
+        if (next.per_page !== 12) params.per_page = String(next.per_page);
+
+        router.get('/dashboard', params, {
             preserveState: true,
             replace: true,
         });
     }
 
+    function search(event: FormEvent) {
+        event.preventDefault();
+        applyFilters();
+    }
+
     function deploy(event: FormEvent) {
         event.preventDefault();
+
+        // A template supplies the file through state, so the browser's own
+        // "required" check cannot be relied on to catch a missing upload.
+        if (!form.data.upload) {
+            form.setError('upload', 'Pilih file HTML atau ZIP lebih dulu.');
+            return;
+        }
+
         form.post('/projects', {
             forceFormData: true,
             onSuccess: () => {
@@ -105,6 +157,28 @@ export default function Dashboard({
             },
         });
     }
+
+    function duplicate(project: Project) {
+        const name = window.prompt(
+            'Nama proyek salinan:',
+            `${project.name} (salinan)`,
+        );
+        if (!name) return;
+
+        router.post(
+            `/projects/${project.id}/duplicate`,
+            { name },
+            { preserveScroll: true },
+        );
+    }
+
+    const storagePercent =
+        stats.storageLimit > 0
+            ? Math.min(
+                  100,
+                  Math.round((stats.storageBytes / stats.storageLimit) * 100),
+              )
+            : 0;
 
     return (
         <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -126,8 +200,9 @@ export default function Dashboard({
                             </h1>
                             <p className="mt-4 max-w-xl text-sm leading-6 text-blue-50/85 sm:text-base">
                                 Unggah HTML atau ZIP. Luncur menyiapkan URL
-                                publik, riwayat revisi, preview, dan editor
-                                dalam satu alur.
+                                publik, riwayat revisi, pratinjau perangkat, dan
+                                editor dalam satu alur. Pekerjaan disimpan
+                                sebagai draft sampai Anda publikasikan.
                             </p>
                             <DialogTrigger asChild>
                                 <button
@@ -145,452 +220,433 @@ export default function Dashboard({
                                 Pilih template
                             </a>
                         </div>
-                        <div
-                            className="relative hidden min-h-56 lg:block"
-                            aria-hidden="true"
-                        >
-                            <div className="luncur-float absolute top-2 right-4 w-[340px] rotate-[-2deg] rounded-2xl border border-white/20 bg-[#091632]/88 p-4 shadow-2xl backdrop-blur">
-                                <div className="flex items-center gap-1.5 border-b border-white/10 pb-3">
-                                    <i className="size-2.5 rounded-full bg-blue-300" />
-                                    <i className="size-2.5 rounded-full bg-amber-300" />
-                                    <i className="size-2.5 rounded-full bg-emerald-400" />
-                                    <span className="ml-2 text-[10px] text-blue-100/60">
-                                        index.html
-                                    </span>
+                        <dl className="grid grid-cols-2 gap-3 text-blue-950 lg:grid-cols-2">
+                            {[
+                                ['Proyek', stats.projects],
+                                ['Publik', stats.published],
+                                ['Draf', stats.draft],
+                                ['Deployment', stats.deployments],
+                            ].map(([label, value]) => (
+                                <div
+                                    key={label as string}
+                                    className="rounded-2xl border border-white/25 bg-white/90 p-4 backdrop-blur"
+                                >
+                                    <dt className="text-[11px] font-semibold tracking-wide uppercase">
+                                        {label}
+                                    </dt>
+                                    <dd className="font-display mt-1 text-2xl font-extrabold">
+                                        {value}
+                                    </dd>
                                 </div>
-                                <div className="mt-4 space-y-2 font-mono text-[11px] text-blue-100/75">
-                                    <p>
-                                        <span className="text-pink-300">
-                                            &lt;main
-                                        </span>{' '}
-                                        class=
-                                        <span className="text-amber-200">
-                                            &quot;launch&quot;
-                                        </span>
-                                        <span className="text-pink-300">
-                                            &gt;
-                                        </span>
-                                    </p>
-                                    <p className="pl-4">
-                                        <span className="text-pink-300">
-                                            &lt;h1&gt;
-                                        </span>
-                                        Hello, web!
-                                        <span className="text-pink-300">
-                                            &lt;/h1&gt;
-                                        </span>
-                                    </p>
-                                    <p className="pl-4">
-                                        <span className="text-pink-300">
-                                            &lt;button&gt;
-                                        </span>
-                                        Mulai
-                                        <span className="text-pink-300">
-                                            &lt;/button&gt;
-                                        </span>
-                                    </p>
-                                    <p>
-                                        <span className="text-pink-300">
-                                            &lt;/main&gt;
-                                        </span>
-                                    </p>
-                                </div>
-                                <div className="relative mt-5 h-1 overflow-hidden rounded-full bg-white/10">
-                                    <span className="luncur-route absolute inset-y-0 w-1/3 rounded-full bg-blue-300" />
-                                </div>
-                            </div>
-                            <div className="absolute bottom-0 left-5 rounded-2xl border border-white/25 bg-white/13 p-4 backdrop-blur-md">
-                                <div className="flex items-center gap-3">
-                                    <div className="flex size-10 items-center justify-center rounded-xl bg-emerald-400/20 text-emerald-200">
-                                        <Check className="size-5" />
-                                    </div>
-                                    <div>
-                                        <p className="text-xs text-blue-100/60">
-                                            Status
-                                        </p>
-                                        <p className="text-sm font-bold">
-                                            Website aktif
-                                        </p>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+                            ))}
+                        </dl>
                     </div>
                 </motion.section>
 
-                <section className="grid gap-3 sm:grid-cols-3">
-                    {[
-                        {
-                            label: 'Proyek',
-                            value: stats.projects,
-                            Icon: FolderOpen,
-                        },
-                        {
-                            label: 'Website aktif',
-                            value: stats.published,
-                            Icon: Rocket,
-                        },
-                        {
-                            label: 'Total deployment',
-                            value: stats.deployments,
-                            Icon: FileArchive,
-                        },
-                    ].map(({ label, value, Icon }, index) => (
-                        <motion.div
-                            key={label}
-                            initial={
-                                reduceMotion ? false : { opacity: 0, y: 10 }
-                            }
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={{ delay: 0.08 * index }}
-                            className="luncur-card flex items-center gap-4 rounded-2xl p-4 sm:p-5"
+                <section className="grid gap-4 sm:grid-cols-3">
+                    <div className="luncur-card rounded-2xl p-4">
+                        <h2 className="flex items-center gap-2 text-xs font-bold">
+                            <HardDrive className="size-3.5 text-blue-600" />{' '}
+                            Penyimpanan
+                        </h2>
+                        <p className="mt-2 text-sm font-bold">
+                            {formatBytes(stats.storageBytes)} dari{' '}
+                            {formatBytes(stats.storageLimit)}
+                        </p>
+                        <div
+                            className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
+                            role="progressbar"
+                            aria-valuenow={storagePercent}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
                         >
-                            <span className="flex size-11 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950">
-                                <Icon className="size-5" />
-                            </span>
-                            <div>
-                                <p className="text-2xl font-extrabold tracking-tight">
-                                    {value}
-                                </p>
-                                <p className="text-muted-foreground text-xs">
-                                    {label}
-                                </p>
-                            </div>
-                        </motion.div>
-                    ))}
+                            <div
+                                className={`h-full ${storagePercent > 90 ? 'bg-red-500' : 'bg-blue-600'}`}
+                                style={{ width: `${storagePercent}%` }}
+                            />
+                        </div>
+                        <p className="text-muted-foreground mt-1 text-[10px]">
+                            Seluruh revisi tersimpan, bukan hanya yang aktif.
+                        </p>
+                    </div>
+                    <Link
+                        href="/activity"
+                        className="luncur-card luncur-focus rounded-2xl p-4"
+                    >
+                        <h2 className="flex items-center gap-2 text-xs font-bold">
+                            <Activity className="size-3.5 text-blue-600" />{' '}
+                            Pusat aktivitas
+                        </h2>
+                        <p className="text-muted-foreground mt-2 text-xs">
+                            Hasil publikasi, pemulihan, berbagi, dan domain
+                            tercatat agar tidak hilang bersama notifikasi.
+                        </p>
+                    </Link>
+                    <Link
+                        href="/trash"
+                        className="luncur-card luncur-focus rounded-2xl p-4"
+                    >
+                        <h2 className="flex items-center gap-2 text-xs font-bold">
+                            <Trash2 className="size-3.5 text-blue-600" /> Sampah
+                        </h2>
+                        <p className="mt-2 text-sm font-bold">
+                            {stats.trashed} proyek
+                        </p>
+                        <p className="text-muted-foreground mt-1 text-[10px]">
+                            Proyek di sampah tidak dilayani publik dan dapat
+                            dipulihkan.
+                        </p>
+                    </Link>
                 </section>
 
-                <section>
-                    <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-                        <div>
-                            <span className="luncur-kicker">Ruang kerja</span>
-                            <h2 className="font-display mt-2 text-2xl font-bold">
-                                Website kamu
-                            </h2>
-                        </div>
-                        <div className="flex gap-2">
+                <section aria-labelledby="projects-title">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <h2
+                            id="projects-title"
+                            className="font-display text-xl font-bold"
+                        >
+                            Proyek
+                        </h2>
+                        <div className="flex flex-wrap items-center gap-2">
                             <form
                                 onSubmit={search}
-                                className="relative min-w-0 flex-1 sm:w-72"
+                                className="text-muted-foreground flex items-center gap-2 rounded-lg border bg-white px-2.5 py-1.5 text-xs dark:bg-slate-900"
                             >
-                                <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+                                <Search className="size-3.5" />
                                 <input
                                     value={query}
                                     onChange={(event) =>
                                         setQuery(event.target.value)
                                     }
-                                    placeholder="Cari nama atau slug…"
-                                    className="luncur-focus dark:bg-card h-10 w-full rounded-xl border bg-white/80 pr-3 pl-9 text-sm shadow-sm"
+                                    placeholder="Cari nama atau alamat"
+                                    aria-label="Cari proyek"
+                                    className="w-40 bg-transparent outline-none sm:w-56"
                                 />
                             </form>
-                            <div className="dark:bg-card flex rounded-xl border bg-white/80 p-1">
+                            <select
+                                value={filters.status}
+                                onChange={(event) =>
+                                    applyFilters({ status: event.target.value })
+                                }
+                                aria-label="Filter status"
+                                className="rounded-lg border px-2 py-1.5 text-xs"
+                            >
+                                <option value="all">Semua status</option>
+                                <option value="published">Publik</option>
+                                <option value="draft">Draf</option>
+                                <option value="suspended">Ditangguhkan</option>
+                            </select>
+                            <select
+                                value={filters.sort}
+                                onChange={(event) =>
+                                    applyFilters({ sort: event.target.value })
+                                }
+                                aria-label="Urutkan"
+                                className="rounded-lg border px-2 py-1.5 text-xs"
+                            >
+                                <option value="updated">Terbaru diubah</option>
+                                <option value="created">Terbaru dibuat</option>
+                                <option value="name">Nama A–Z</option>
+                                <option value="deployments">
+                                    Deployment terbanyak
+                                </option>
+                            </select>
+                            <select
+                                value={String(filters.per_page)}
+                                onChange={(event) =>
+                                    applyFilters({
+                                        per_page: Number(event.target.value),
+                                    })
+                                }
+                                aria-label="Jumlah per halaman"
+                                className="rounded-lg border px-2 py-1.5 text-xs"
+                            >
+                                <option value="12">12 / halaman</option>
+                                <option value="24">24 / halaman</option>
+                                <option value="48">48 / halaman</option>
+                            </select>
+                            <div
+                                className="flex gap-1"
+                                role="group"
+                                aria-label="Tampilan"
+                            >
                                 <button
                                     type="button"
-                                    aria-label="Tampilan grid"
+                                    aria-pressed={view === 'grid'}
                                     onClick={() => setView('grid')}
-                                    className={`rounded-lg p-2 ${view === 'grid' ? 'bg-blue-600 text-white' : 'text-muted-foreground'}`}
+                                    className={`rounded-lg p-1.5 ${view === 'grid' ? 'bg-blue-600 text-white' : 'hover:bg-muted border'}`}
+                                    aria-label="Tampilan grid"
                                 >
-                                    <Grid2X2 className="size-4" />
+                                    <Grid2X2 className="size-3.5" />
                                 </button>
                                 <button
                                     type="button"
-                                    aria-label="Tampilan daftar"
+                                    aria-pressed={view === 'list'}
                                     onClick={() => setView('list')}
-                                    className={`rounded-lg p-2 ${view === 'list' ? 'bg-blue-600 text-white' : 'text-muted-foreground'}`}
+                                    className={`rounded-lg p-1.5 ${view === 'list' ? 'bg-blue-600 text-white' : 'hover:bg-muted border'}`}
+                                    aria-label="Tampilan daftar"
                                 >
-                                    <LayoutList className="size-4" />
+                                    <LayoutList className="size-3.5" />
                                 </button>
                             </div>
                         </div>
                     </div>
 
-                    {projects.length === 0 ? (
-                        <div className="luncur-card flex min-h-72 flex-col items-center justify-center rounded-3xl border-dashed p-8 text-center">
-                            <span className="flex size-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950">
-                                <UploadCloud className="size-7" />
-                            </span>
-                            <h3 className="font-display mt-4 text-xl font-bold">
-                                {filters.q
-                                    ? 'Proyek tidak ditemukan'
-                                    : 'Belum ada website'}
-                            </h3>
-                            <p className="text-muted-foreground mt-2 max-w-sm text-sm leading-6">
-                                {filters.q
-                                    ? 'Coba kata pencarian lain.'
-                                    : 'Mulai dari satu file HTML atau arsip ZIP yang memiliki index.html.'}
-                            </p>
-                            {!filters.q && (
-                                <DialogTrigger asChild>
-                                    <button
-                                        type="button"
-                                        className="mt-5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700"
-                                    >
-                                        Luncurkan pertama
-                                    </button>
-                                </DialogTrigger>
-                            )}
-                        </div>
-                    ) : (
-                        <div
-                            ref={listRef}
-                            className={
-                                view === 'grid'
-                                    ? 'grid gap-4 md:grid-cols-2 xl:grid-cols-3'
-                                    : 'grid gap-3'
-                            }
-                        >
-                            {projects.map((project) => (
-                                <Link
+                    <p className="text-muted-foreground mt-2 text-xs">
+                        {projects.total} proyek cocok dengan filter ini.
+                    </p>
+
+                    <div
+                        ref={listRef}
+                        className={
+                            view === 'grid'
+                                ? 'mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3'
+                                : 'mt-4 flex flex-col gap-3'
+                        }
+                    >
+                        {projects.data.length === 0 ? (
+                            <div className="luncur-card col-span-full rounded-2xl p-10 text-center">
+                                <FolderOpen className="mx-auto size-8 text-blue-600" />
+                                <p className="mt-3 text-sm font-semibold">
+                                    Belum ada proyek yang cocok.
+                                </p>
+                                <p className="text-muted-foreground mt-1 text-xs">
+                                    Ubah filter, atau luncurkan website baru
+                                    dari HTML atau ZIP.
+                                </p>
+                            </div>
+                        ) : (
+                            projects.data.map((project) => (
+                                <div
                                     key={project.id}
-                                    href={`/projects/${project.slug}`}
-                                    className={`luncur-card luncur-focus group overflow-hidden rounded-2xl transition hover:-translate-y-1 hover:border-blue-300 hover:shadow-[0_24px_60px_rgba(21,94,239,.12)] ${view === 'list' ? 'flex items-center' : 'block'}`}
+                                    className={`luncur-card group overflow-hidden rounded-2xl transition hover:-translate-y-1 hover:border-blue-300 ${view === 'list' ? 'flex items-center' : ''}`}
                                 >
-                                    <div
-                                        className={`luncur-grid relative overflow-hidden bg-gradient-to-br from-blue-50 to-white dark:from-blue-950 dark:to-slate-950 ${view === 'list' ? 'm-3 h-20 w-28 shrink-0 rounded-xl' : 'h-36 border-b'}`}
+                                    <Link
+                                        href={`/projects/${project.id}`}
+                                        className="luncur-focus block min-w-0 flex-1 p-5"
                                     >
-                                        <div className="absolute inset-x-5 top-5 rounded-xl border bg-white/90 p-3 shadow-sm dark:bg-slate-900/90">
-                                            <div className="flex gap-1">
-                                                <i className="size-1.5 rounded-full bg-blue-300" />
-                                                <i className="size-1.5 rounded-full bg-amber-300" />
-                                                <i className="size-1.5 rounded-full bg-emerald-300" />
-                                            </div>
-                                            <div className="mt-3 h-2 w-3/4 rounded bg-blue-100" />
-                                            <div className="mt-2 h-1.5 w-1/2 rounded bg-slate-100" />
-                                        </div>
-                                        <span className="absolute top-3 right-3 rounded-full bg-white/90 p-1.5 text-blue-600 opacity-0 shadow transition group-hover:opacity-100">
-                                            <ArrowUpRight className="size-3.5" />
-                                        </span>
-                                    </div>
-                                    <div className="min-w-0 flex-1 p-5">
                                         <div className="flex items-start justify-between gap-3">
                                             <div className="min-w-0">
-                                                <h3 className="font-display truncate text-base font-bold">
+                                                <h3 className="truncate font-bold">
                                                     {project.name}
                                                 </h3>
-                                                <p className="mt-1 truncate text-xs text-blue-600">
-                                                    /s/{project.slug}
+                                                <p className="text-muted-foreground mt-0.5 truncate font-mono text-[11px]">
+                                                    /s/{project.slug}/
                                                 </p>
                                             </div>
                                             <span
-                                                className={`mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[10px] font-bold ${project.isPublished ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}
+                                                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[10px] font-bold ${project.isPublished ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : project.isSuspended ? 'bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}
                                             >
                                                 <i
-                                                    className={`size-1.5 rounded-full ${project.isPublished ? 'bg-emerald-500' : 'bg-slate-400'}`}
+                                                    className={`size-1.5 rounded-full ${project.isPublished ? 'bg-emerald-500' : project.isSuspended ? 'bg-red-500' : 'bg-slate-400'}`}
                                                 />
                                                 {project.isPublished
-                                                    ? 'AKTIF'
-                                                    : 'DRAF'}
+                                                    ? 'PUBLIK'
+                                                    : project.isSuspended
+                                                      ? 'DITANGGUHKAN'
+                                                      : 'DRAF'}
                                             </span>
                                         </div>
-                                        <div className="text-muted-foreground mt-4 flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
-                                            <span>
-                                                {project.fileCount} file
-                                            </span>
-                                            <span>
-                                                {formatBytes(project.totalSize)}
-                                            </span>
-                                            <span>
-                                                {project.deploymentsCount}{' '}
-                                                revisi
-                                            </span>
-                                        </div>
+                                        <dl className="text-muted-foreground mt-4 grid grid-cols-3 gap-2 text-[11px]">
+                                            <div>
+                                                <dt>File</dt>
+                                                <dd className="text-foreground font-bold">
+                                                    {project.fileCount}
+                                                </dd>
+                                            </div>
+                                            <div>
+                                                <dt>Revisi</dt>
+                                                <dd className="text-foreground font-bold">
+                                                    {project.deploymentsCount}
+                                                </dd>
+                                            </div>
+                                            <div>
+                                                <dt>Ukuran</dt>
+                                                <dd className="text-foreground font-bold">
+                                                    {formatBytes(
+                                                        project.totalSize,
+                                                    )}
+                                                </dd>
+                                            </div>
+                                        </dl>
                                         <p className="text-muted-foreground mt-3 text-[11px]">
-                                            Diperbarui{' '}
+                                            Diubah{' '}
                                             {formatDate(project.updatedAt)}
+                                            {project.publishedAt
+                                                ? ` · publik sejak ${formatDate(project.publishedAt)}`
+                                                : ''}
                                         </p>
+                                    </Link>
+                                    <div className="flex shrink-0 flex-col gap-1.5 p-3">
+                                        <a
+                                            href={`/projects/${project.id}`}
+                                            className="hover:bg-muted inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold"
+                                        >
+                                            Buka{' '}
+                                            <ArrowUpRight className="size-3" />
+                                        </a>
+                                        <button
+                                            type="button"
+                                            onClick={() => duplicate(project)}
+                                            className="hover:bg-muted rounded-lg border px-2 py-1 text-[10px] font-semibold"
+                                        >
+                                            Duplikat
+                                        </button>
                                     </div>
+                                </div>
+                            ))
+                        )}
+                    </div>
+
+                    {projects.last_page > 1 && (
+                        <nav
+                            className="mt-5 flex items-center justify-center gap-2 text-xs"
+                            aria-label="Navigasi halaman proyek"
+                        >
+                            {projects.prev_page_url ? (
+                                <Link
+                                    href={projects.prev_page_url}
+                                    preserveScroll
+                                    className="hover:bg-muted rounded-lg border px-3 py-1.5 font-semibold"
+                                >
+                                    Sebelumnya
                                 </Link>
-                            ))}
-                        </div>
+                            ) : (
+                                <span className="text-muted-foreground rounded-lg border px-3 py-1.5 opacity-50">
+                                    Sebelumnya
+                                </span>
+                            )}
+                            <span className="text-muted-foreground">
+                                {projects.current_page} / {projects.last_page}
+                            </span>
+                            {projects.next_page_url ? (
+                                <Link
+                                    href={projects.next_page_url}
+                                    preserveScroll
+                                    className="hover:bg-muted rounded-lg border px-3 py-1.5 font-semibold"
+                                >
+                                    Berikutnya
+                                </Link>
+                            ) : (
+                                <span className="text-muted-foreground rounded-lg border px-3 py-1.5 opacity-50">
+                                    Berikutnya
+                                </span>
+                            )}
+                        </nav>
                     )}
                 </section>
 
                 <TemplateGallery
-                    onSelect={(upload, name) => {
-                        form.clearErrors();
-                        form.setData({ name, slug: '', upload });
+                    onSelect={(file, name) => {
+                        form.setData('name', name);
+                        form.setData('upload', file);
                         setDialogOpen(true);
                     }}
                 />
-                <section
-                    id="integrations"
-                    className="luncur-card scroll-mt-6 rounded-3xl p-6 sm:p-8"
-                >
-                    <div className="grid gap-6 lg:grid-cols-[.8fr_1.2fr] lg:items-center">
-                        <div>
-                            <span className="luncur-kicker">
-                                Integrasi ringan
-                            </span>
-                            <h2 className="font-display mt-3 text-2xl font-bold">
-                                Hubungkan tanpa backend rumit.
-                            </h2>
-                            <p className="text-muted-foreground mt-3 text-sm leading-6">
-                                Tambahkan tautan kontak atau formulir langsung
-                                dari HTML. Data tetap dikelola oleh layanan yang
-                                sudah kamu gunakan.
-                            </p>
-                        </div>
-                        <div className="grid gap-3 sm:grid-cols-2">
-                            {[
-                                [
-                                    'WhatsApp',
-                                    'https://wa.me/',
-                                    MessageCircle,
-                                    'Tombol chat langsung',
-                                ],
-                                [
-                                    'Google Forms',
-                                    'https://forms.google.com/',
-                                    Code2,
-                                    'Formulir dan RSVP',
-                                ],
-                                [
-                                    'Google Sheets',
-                                    'https://sheets.google.com/',
-                                    Table2,
-                                    'Data dan katalog',
-                                ],
-                                [
-                                    'Google Drive',
-                                    'https://drive.google.com/',
-                                    HardDrive,
-                                    'File dan katalog',
-                                ],
-                            ].map(([title, href, Icon, description]) => (
-                                <a
-                                    key={title as string}
-                                    href={href as string}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="group bg-background/60 rounded-2xl border p-4 transition hover:border-blue-300 hover:bg-blue-50/70 dark:hover:bg-blue-950/40"
-                                >
-                                    <Icon className="size-5 text-blue-600" />
-                                    <h3 className="mt-3 text-sm font-bold">
-                                        {title as string}
-                                    </h3>
-                                    <p className="text-muted-foreground mt-1 text-xs">
-                                        {description as string}
-                                    </p>
-                                    <ArrowUpRight className="text-muted-foreground mt-3 size-3.5 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                                </a>
-                            ))}
-                        </div>
-                    </div>
-                </section>
+
+                <CiPanel apiBaseUrl={apiBaseUrl} projects={projectChoices} />
+
+                <IntegrationGenerator />
             </div>
 
-            <DialogContent className="luncur-card max-h-[90dvh] overflow-y-auto rounded-3xl p-6 sm:p-7">
-                <form onSubmit={deploy}>
-                    <div className="flex items-start justify-between gap-4">
-                        <div>
-                            <span className="luncur-kicker">
-                                Deployment baru
-                            </span>
-                            <DialogTitle className="font-display mt-2 text-2xl font-bold">
-                                Luncurkan website
-                            </DialogTitle>
-                            <DialogDescription className="text-muted-foreground mt-1 text-sm">
-                                Unggah satu file HTML atau ZIP maksimal 15 MB.
-                            </DialogDescription>
-                        </div>
+            <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-3xl">
+                <DialogHeader>
+                    <DialogTitle className="font-display text-2xl">
+                        Luncurkan website
+                    </DialogTitle>
+                    <DialogDescription>
+                        Unggah satu file HTML atau ZIP berisi index.html.
+                        Website dibuat sebagai draft; publikasikan setelah
+                        diperiksa.
+                    </DialogDescription>
+                </DialogHeader>
+                <form onSubmit={deploy} className="space-y-4">
+                    <div>
+                        <label
+                            htmlFor="new-project-name"
+                            className="mb-1.5 block text-sm font-semibold"
+                        >
+                            Nama proyek
+                        </label>
+                        <input
+                            id="new-project-name"
+                            required
+                            maxLength={100}
+                            value={form.data.name}
+                            onChange={(event) =>
+                                form.setData('name', event.target.value)
+                            }
+                            className="w-full rounded-lg border px-3 py-2 text-sm"
+                        />
+                        {form.errors.name && (
+                            <p className="mt-1 text-xs text-red-600">
+                                {form.errors.name}
+                            </p>
+                        )}
                     </div>
-                    <div className="mt-6 grid gap-4 sm:grid-cols-2">
-                        <label className="grid gap-1.5 text-sm font-semibold">
-                            Nama website
-                            <input
-                                autoFocus
-                                value={form.data.name}
-                                onChange={(event) =>
-                                    form.setData('name', event.target.value)
-                                }
-                                className="bg-background h-11 rounded-xl border px-3 font-normal outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                                placeholder="Katalog Kopi"
-                            />
-                            {form.errors.name && (
-                                <span className="text-xs text-red-600">
-                                    {form.errors.name}
-                                </span>
-                            )}
+                    <div>
+                        <label
+                            htmlFor="new-project-slug"
+                            className="mb-1.5 block text-sm font-semibold"
+                        >
+                            Alamat publik (opsional)
                         </label>
-                        <label className="grid gap-1.5 text-sm font-semibold">
-                            Slug{' '}
-                            <span className="text-muted-foreground font-normal">
-                                opsional
-                            </span>
-                            <input
-                                value={form.data.slug}
-                                onChange={(event) =>
-                                    form.setData('slug', event.target.value)
-                                }
-                                className="bg-background h-11 rounded-xl border px-3 font-normal outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                                placeholder="katalog-kopi"
-                            />
-                            {form.errors.slug && (
-                                <span className="text-xs text-red-600">
-                                    {form.errors.slug}
-                                </span>
-                            )}
+                        <input
+                            id="new-project-slug"
+                            value={form.data.slug}
+                            onChange={(event) =>
+                                form.setData('slug', event.target.value)
+                            }
+                            placeholder="otomatis dari nama"
+                            className="w-full rounded-lg border px-3 py-2 font-mono text-sm"
+                        />
+                        {form.errors.slug && (
+                            <p className="mt-1 text-xs text-red-600">
+                                {form.errors.slug}
+                            </p>
+                        )}
+                    </div>
+                    <div>
+                        <label
+                            htmlFor="new-project-upload"
+                            className="mb-1.5 block text-sm font-semibold"
+                        >
+                            File HTML atau ZIP
                         </label>
+                        {/*
+                            Deliberately not `required`: a template fills this
+                            from state, not from the input, so a native
+                            requirement would silently block submission with no
+                            visible control to focus. The check lives in the
+                            submit handler instead.
+                        */}
+                        <input
+                            id="new-project-upload"
+                            type="file"
+                            accept=".html,.htm,.zip"
+                            onChange={(event) =>
+                                form.setData(
+                                    'upload',
+                                    event.target.files?.[0] ?? null,
+                                )
+                            }
+                            className="w-full text-xs"
+                        />
+                        {form.errors.upload && (
+                            <p className="mt-1 text-xs text-red-600">
+                                {form.errors.upload}
+                            </p>
+                        )}
                     </div>
                     <button
-                        type="button"
-                        onClick={() => fileInput.current?.click()}
-                        className="mt-4 flex min-h-36 w-full flex-col items-center justify-center rounded-2xl border-2 border-dashed border-blue-200 bg-blue-50/60 p-5 text-center transition hover:border-blue-400 hover:bg-blue-50 dark:border-blue-900 dark:bg-blue-950/40"
+                        type="submit"
+                        disabled={form.processing}
+                        className="w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white disabled:opacity-50"
                     >
-                        <span className="flex size-11 items-center justify-center rounded-xl bg-white text-blue-600 shadow-sm dark:bg-slate-900">
-                            <UploadCloud className="size-5" />
-                        </span>
-                        <span className="mt-3 text-sm font-bold">
-                            {form.data.upload?.name ??
-                                'Pilih file HTML atau ZIP'}
-                        </span>
-                        <span className="text-muted-foreground mt-1 text-xs">
-                            index.html wajib tersedia
-                        </span>
+                        {form.processing
+                            ? 'Memproses…'
+                            : 'Luncurkan sebagai draft'}
                     </button>
-                    <input
-                        ref={fileInput}
-                        type="file"
-                        aria-label="File website"
-                        accept=".html,.htm,.zip"
-                        className="sr-only"
-                        onChange={(event) =>
-                            form.setData(
-                                'upload',
-                                event.target.files?.[0] ?? null,
-                            )
-                        }
-                    />
-                    {form.errors.upload && (
-                        <p className="mt-2 text-xs text-red-600">
-                            {form.errors.upload}
-                        </p>
-                    )}
-                    {form.progress && (
-                        <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-blue-100">
-                            <div
-                                className="h-full rounded-full bg-blue-600 transition-all"
-                                style={{
-                                    width: `${form.progress.percentage}%`,
-                                }}
-                            />
-                        </div>
-                    )}
-                    <div className="mt-6 flex justify-end gap-2">
-                        <button
-                            type="button"
-                            onClick={() => setDialogOpen(false)}
-                            className="hover:bg-muted rounded-xl border px-4 py-2.5 text-sm font-semibold"
-                        >
-                            Batal
-                        </button>
-                        <button
-                            disabled={form.processing}
-                            className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60"
-                        >
-                            {form.processing ? 'Meluncurkan…' : 'Luncurkan'}
-                        </button>
-                    </div>
                 </form>
             </DialogContent>
         </Dialog>

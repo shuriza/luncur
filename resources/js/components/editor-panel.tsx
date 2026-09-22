@@ -1,0 +1,304 @@
+import { Save } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { router } from '@inertiajs/react';
+import CodeEditor from '@/components/code-editor';
+import { useProjectDrafts } from '@/hooks/use-project-drafts';
+import type { ExplorerFile } from '@/components/file-explorer';
+
+type DraftMap = Record<string, string>;
+
+type Props = {
+    accountId: number | string | null;
+    projectId: string;
+    lockVersion: number;
+    files: ExplorerFile[];
+    selectedFile: {
+        id: number;
+        path: string;
+        content: string | null;
+        editable: boolean;
+    } | null;
+    onSave: (changes: DraftMap) => void;
+    processing: boolean;
+    errors: Record<string, string>;
+};
+
+/**
+ * Editor workspace.
+ *
+ * Edits live in local state and are mirrored to IndexedDB so a reload or crash
+ * does not lose work. Nothing is written to the server until the user saves;
+ * saving several files produces a single revision.
+ */
+export default function EditorPanel({
+    accountId,
+    projectId,
+    lockVersion,
+    files,
+    selectedFile,
+    onSave,
+    processing,
+    errors,
+}: Props) {
+    const baseVersion = String(lockVersion);
+    const [drafts, setDrafts] = useState<DraftMap>({});
+    const [recovery, setRecovery] = useState<
+        Array<{ path: string; content: string; updatedAt: number }>
+    >([]);
+    const [storageError, setStorageError] = useState<string | null>(null);
+    const storage = useProjectDrafts(accountId, projectId);
+    const timer = useRef<number | null>(null);
+    const selectedPath = selectedFile?.path ?? null;
+
+    // Load any stored drafts for this project on mount. They are offered, never
+    // applied automatically, because the revision they were written against may
+    // have moved on.
+    useEffect(() => {
+        let cancelled = false;
+
+        void storage
+            .list()
+            .then((entries) => {
+                if (cancelled) return;
+                setRecovery(
+                    entries.map((entry) => ({
+                        path: entry.path,
+                        content: entry.content,
+                        updatedAt: entry.updatedAt,
+                    })),
+                );
+            })
+            .catch((error: unknown) => {
+                if (!cancelled) setStorageError(String(error));
+            });
+
+        return () => {
+            cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [projectId, accountId]);
+
+    // Persist the current edit set, debounced so typing does not thrash storage.
+    useEffect(() => {
+        if (Object.keys(drafts).length === 0) return;
+
+        if (timer.current !== null) window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => {
+            for (const [path, content] of Object.entries(drafts)) {
+                void storage
+                    .write(baseVersion, path, content)
+                    .catch((error: unknown) => setStorageError(String(error)));
+            }
+        }, 600);
+
+        return () => {
+            if (timer.current !== null) window.clearTimeout(timer.current);
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [drafts, baseVersion]);
+
+    const changedPaths = useMemo(
+        () => Object.keys(drafts).filter((path) => drafts[path] !== undefined),
+        [drafts],
+    );
+
+    const setValue = useCallback((path: string, value: string) => {
+        setDrafts((current) => ({ ...current, [path]: value }));
+    }, []);
+
+    const currentValue =
+        selectedPath === null
+            ? ''
+            : (drafts[selectedPath] ?? selectedFile?.content ?? '');
+
+    function discard(path: string) {
+        setDrafts((current) => {
+            const next = { ...current };
+            delete next[path];
+            return next;
+        });
+        void storage.delete(baseVersion, path).catch(() => undefined);
+    }
+
+    function acceptRecovered(path: string, content: string) {
+        setDrafts((current) => ({ ...current, [path]: content }));
+        setRecovery((current) =>
+            current.filter((entry) => entry.path !== path),
+        );
+    }
+
+    function dismissRecovered(path: string) {
+        setRecovery((current) =>
+            current.filter((entry) => entry.path !== path),
+        );
+        void storage.delete(baseVersion, path).catch(() => undefined);
+    }
+
+    function save() {
+        if (Object.keys(drafts).length === 0) return;
+        onSave(drafts);
+    }
+
+    useEffect(() => {
+        if (errors.files === undefined) return;
+        // A rejected save keeps the drafts so the user can retry.
+        setStorageError(null);
+    }, [errors.files]);
+
+    /*
+     * Drafts are local until saved, so navigating away would silently drop
+     * them. Both a full reload and an Inertia visit are held back while drafts
+     * exist. A browser only permits a generic prompt for the former; an Inertia
+     * visit can ask a real question, because the navigation is ours to cancel.
+     */
+    useEffect(() => {
+        if (changedPaths.length === 0) return;
+
+        function warnBeforeUnload(event: BeforeUnloadEvent) {
+            event.preventDefault();
+            event.returnValue = '';
+        }
+
+        function warnBeforeNavigate() {
+            return window.confirm(
+                'Ada perubahan yang belum disimpan. Tinggalkan halaman ini?',
+            );
+        }
+
+        window.addEventListener('beforeunload', warnBeforeUnload);
+        const stopListening = router.on('before', warnBeforeNavigate);
+
+        return () => {
+            window.removeEventListener('beforeunload', warnBeforeUnload);
+            stopListening();
+        };
+    }, [changedPaths.length]);
+
+    return (
+        <div className="space-y-3">
+            {recovery.length > 0 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs dark:border-amber-800 dark:bg-amber-950/40">
+                    <p className="font-bold">
+                        Ditemukan {recovery.length} draft lokal yang belum
+                        disimpan
+                    </p>
+                    <ul className="mt-2 space-y-1">
+                        {recovery.map((entry) => (
+                            <li
+                                key={entry.path}
+                                className="flex flex-wrap items-center gap-2"
+                            >
+                                <span className="font-mono">{entry.path}</span>
+                                <span className="text-muted-foreground">
+                                    {new Date(entry.updatedAt).toLocaleString(
+                                        'id-ID',
+                                    )}
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        acceptRecovered(
+                                            entry.path,
+                                            entry.content,
+                                        )
+                                    }
+                                    className="rounded-md border px-2 py-0.5 font-semibold"
+                                >
+                                    Pulihkan
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => dismissRecovered(entry.path)}
+                                    className="text-muted-foreground rounded-md px-2 py-0.5 font-semibold"
+                                >
+                                    Buang
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                    <p className="text-muted-foreground mt-2 text-[10px]">
+                        Draft ditulis terhadap revisi {baseVersion}. Periksa
+                        dulu sebelum menyimpan.
+                    </p>
+                </div>
+            )}
+
+            {storageError && (
+                <p className="rounded-lg border border-red-300 bg-red-50 p-2 text-[11px] text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                    Draft lokal tidak dapat disimpan: {storageError}
+                </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs">
+                    {changedPaths.length === 0 ? (
+                        <span className="text-muted-foreground">
+                            Tidak ada perubahan belum disimpan.
+                        </span>
+                    ) : (
+                        <span className="font-semibold text-amber-700 dark:text-amber-300">
+                            {changedPaths.length} file berubah · disimpan
+                            sebagai satu revisi
+                        </span>
+                    )}
+                </p>
+                <div className="flex gap-1.5">
+                    {changedPaths.length > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                for (const path of changedPaths) discard(path);
+                            }}
+                            className="hover:bg-muted rounded-lg border px-3 py-1.5 text-xs font-semibold"
+                        >
+                            Batalkan perubahan
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        onClick={save}
+                        disabled={processing || changedPaths.length === 0}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                    >
+                        <Save className="size-3.5" />
+                        {processing ? 'Menyimpan…' : 'Simpan revisi kerja'}
+                    </button>
+                </div>
+            </div>
+
+            {errors.files && (
+                <p className="rounded-lg border border-red-300 bg-red-50 p-2 text-[11px] text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                    {errors.files}
+                </p>
+            )}
+            {errors.base_version && (
+                <p className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                    {errors.base_version}
+                </p>
+            )}
+
+            {selectedFile === null || selectedPath === null ? (
+                <p className="text-muted-foreground rounded-2xl border border-dashed p-8 text-center text-xs">
+                    Pilih file untuk mulai mengedit.
+                </p>
+            ) : selectedFile.editable ? (
+                <CodeEditor
+                    path={selectedPath}
+                    value={currentValue}
+                    onChange={(value) => setValue(selectedPath, value)}
+                    onSave={save}
+                    readOnly={processing}
+                />
+            ) : (
+                <p className="text-muted-foreground rounded-2xl border border-dashed p-8 text-center text-xs">
+                    {selectedPath} bukan file teks, jadi tidak dapat diedit di
+                    sini. Anda masih bisa memindahkan atau menghapusnya.
+                </p>
+            )}
+
+            <p className="text-muted-foreground text-[10px]">
+                {files.length} file pada revisi kerja. Ctrl/Cmd + S menyimpan.
+            </p>
+        </div>
+    );
+}
