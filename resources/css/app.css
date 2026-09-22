@@ -1,0 +1,274 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+
+@source '../views';
+@source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
+
+@font-face {
+    font-family: 'Inter';
+    src: url('/fonts/inter-latin.woff2') format('woff2');
+    font-display: swap;
+    font-style: normal;
+    font-weight: 100 900;
+}
+
+@font-face {
+    font-family: 'Plus Jakarta Sans';
+    src: url('/fonts/plus-jakarta-sans-latin.woff2') format('woff2');
+    font-display: swap;
+    font-style: normal;
+    font-weight: 200 800;
+}
+
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+    --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+    --font-display:
+        'Plus Jakarta Sans', 'Inter', ui-sans-serif, system-ui, sans-serif;
+    --radius-lg: var(--radius);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-sm: calc(var(--radius) - 4px);
+    --color-background: var(--background);
+    --color-foreground: var(--foreground);
+    --color-card: var(--card);
+    --color-card-foreground: var(--card-foreground);
+    --color-popover: var(--popover);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-primary: var(--primary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-secondary: var(--secondary);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-muted: var(--muted);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-accent: var(--accent);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-destructive: var(--destructive);
+    --color-destructive-foreground: var(--destructive-foreground);
+    --color-border: var(--border);
+    --color-input: var(--input);
+    --color-ring: var(--ring);
+    --color-chart-1: var(--chart-1);
+    --color-chart-2: var(--chart-2);
+    --color-chart-3: var(--chart-3);
+    --color-chart-4: var(--chart-4);
+    --color-chart-5: var(--chart-5);
+    --color-sidebar: var(--sidebar);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-ring: var(--sidebar-ring);
+}
+
+:root {
+    --background: #f6f8fe;
+    --foreground: #0d1733;
+    --card: #ffffff;
+    --card-foreground: #0d1733;
+    --popover: #ffffff;
+    --popover-foreground: #0d1733;
+    --primary: #155eef;
+    --primary-foreground: #ffffff;
+    --secondary: #edf3ff;
+    --secondary-foreground: #143c90;
+    --muted: #eef2f8;
+    --muted-foreground: #62708c;
+    --accent: #e4edff;
+    --accent-foreground: #123d99;
+    --destructive: #dc2626;
+    --destructive-foreground: #ffffff;
+    --border: #dce4f2;
+    --input: #d4deee;
+    --ring: #4d80ff;
+    --chart-1: #155eef;
+    --chart-2: #4d80ff;
+    --chart-3: #7aa2ff;
+    --chart-4: #19a974;
+    --chart-5: #f0a329;
+    --radius: 0.8rem;
+    --sidebar: #f9fbff;
+    --sidebar-foreground: #142040;
+    --sidebar-primary: #155eef;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #e8efff;
+    --sidebar-accent-foreground: #1644a5;
+    --sidebar-border: #dfe7f5;
+    --sidebar-ring: #4d80ff;
+}
+
+.dark {
+    --background: #081020;
+    --foreground: #edf3ff;
+    --card: #0e1930;
+    --card-foreground: #edf3ff;
+    --popover: #0e1930;
+    --popover-foreground: #edf3ff;
+    --primary: #4d80ff;
+    --primary-foreground: #ffffff;
+    --secondary: #152541;
+    --secondary-foreground: #d9e6ff;
+    --muted: #142038;
+    --muted-foreground: #9aaccc;
+    --accent: #183263;
+    --accent-foreground: #e5edff;
+    --destructive: #ef4444;
+    --destructive-foreground: #ffffff;
+    --border: #223250;
+    --input: #2a3b5d;
+    --ring: #6b95ff;
+    --sidebar: #0a1428;
+    --sidebar-foreground: #e6edff;
+    --sidebar-primary: #4d80ff;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #17294d;
+    --sidebar-accent-foreground: #edf3ff;
+    --sidebar-border: #1d2c49;
+    --sidebar-ring: #6b95ff;
+}
+
+@layer base {
+    * {
+        @apply border-border;
+    }
+
+    html {
+        scroll-behavior: smooth;
+    }
+
+    body {
+        @apply bg-background text-foreground;
+        background-image:
+            radial-gradient(
+                circle at 8% 0%,
+                rgb(77 128 255 / 10%),
+                transparent 28rem
+            ),
+            radial-gradient(
+                circle at 95% 32%,
+                rgb(21 94 239 / 7%),
+                transparent 30rem
+            );
+        min-height: 100vh;
+    }
+
+    button,
+    a,
+    input,
+    textarea {
+        -webkit-tap-highlight-color: transparent;
+    }
+
+    ::selection {
+        background: rgb(21 94 239 / 22%);
+    }
+}
+
+@layer components {
+    .font-display {
+        font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+        letter-spacing: -0.035em;
+    }
+
+    .luncur-card {
+        background: color-mix(in srgb, var(--card) 94%, transparent);
+        border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+        box-shadow: 0 18px 55px rgb(22 52 111 / 7%);
+        backdrop-filter: blur(14px);
+    }
+
+    .luncur-grid {
+        background-image:
+            linear-gradient(rgb(29 78 216 / 6%) 1px, transparent 1px),
+            linear-gradient(90deg, rgb(29 78 216 / 6%) 1px, transparent 1px);
+        background-size: 26px 26px;
+    }
+
+    .luncur-gradient {
+        background: linear-gradient(
+            135deg,
+            #0f4fe3 0%,
+            #1768ff 58%,
+            #4d8bff 100%
+        );
+    }
+
+    .luncur-kicker {
+        @apply inline-flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-semibold tracking-[0.08em] text-blue-700 uppercase dark:border-blue-900 dark:bg-blue-950 dark:text-blue-300;
+    }
+
+    .luncur-focus {
+        @apply outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2;
+    }
+}
+
+@keyframes luncur-float {
+    0%,
+    100% {
+        transform: translate3d(0, 0, 0);
+    }
+    50% {
+        transform: translate3d(0, -8px, 0);
+    }
+}
+
+@keyframes luncur-route {
+    0% {
+        transform: translateX(-120%);
+        opacity: 0;
+    }
+    20% {
+        opacity: 1;
+    }
+    85% {
+        opacity: 1;
+    }
+    100% {
+        transform: translateX(360%);
+        opacity: 0;
+    }
+}
+
+@keyframes luncur-scan {
+    0% {
+        transform: translateY(-120%);
+        opacity: 0;
+    }
+    25% {
+        opacity: 0.65;
+    }
+    100% {
+        transform: translateY(360%);
+        opacity: 0;
+    }
+}
+
+.luncur-float {
+    animation: luncur-float 6s ease-in-out infinite;
+}
+
+.luncur-route {
+    animation: luncur-route 3.8s ease-in-out infinite;
+}
+
+.luncur-scan {
+    animation: luncur-scan 4.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html {
+        scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-delay: 0ms !important;
+        animation-iteration-count: 1 !important;
+        scroll-behavior: auto !important;
+        transition-duration: 0.01ms !important;
+        transition-delay: 0ms !important;
+    }
+}
