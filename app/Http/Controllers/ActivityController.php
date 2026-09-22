@@ -39,6 +39,9 @@ class ActivityController extends Controller
                 'details' => $event->details,
                 'actor' => $event->actor?->name,
                 'project' => $event->project ? [
+                    // The dashboard addresses projects by id, so the feed must
+                    // carry it; a slug link 404s on every row.
+                    'id' => $event->project->id,
                     'name' => $event->project->name,
                     'slug' => $event->project->slug,
                 ] : null,

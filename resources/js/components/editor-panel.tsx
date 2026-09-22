@@ -5,7 +5,17 @@ import CodeEditor from '@/components/code-editor';
 import { useProjectDrafts } from '@/hooks/use-project-drafts';
 import type { ExplorerFile } from '@/components/file-explorer';
 
-type DraftMap = Record<string, string>;
+/**
+ * A pending edit, together with the revision it was written against.
+ *
+ * The version is carried per draft rather than read from the current render:
+ * saving or publishing moves `lockVersion` on, and a draft keyed to the old
+ * value could then never be found again — not to discard it, and not to tell
+ * the server which revision the user actually started from.
+ */
+type Draft = { content: string; baseVersion: string };
+
+type DraftState = Record<string, Draft>;
 
 type Props = {
     accountId: number | string | null;
@@ -18,9 +28,13 @@ type Props = {
         content: string | null;
         editable: boolean;
     } | null;
-    onSave: (changes: DraftMap) => void;
+    onSave: (changes: Record<string, string>) => void;
     processing: boolean;
     errors: Record<string, string>;
+    /** Incremented by the parent each time a save is accepted. */
+    savedTick: number;
+    /** Reports which paths currently hold unsaved edits. */
+    onDraftPathsChange: (paths: string[]) => void;
 };
 
 /**
@@ -39,15 +53,28 @@ export default function EditorPanel({
     onSave,
     processing,
     errors,
+    savedTick,
+    onDraftPathsChange,
 }: Props) {
     const baseVersion = String(lockVersion);
-    const [drafts, setDrafts] = useState<DraftMap>({});
+    const [drafts, setDrafts] = useState<DraftState>({});
     const [recovery, setRecovery] = useState<
-        Array<{ path: string; content: string; updatedAt: number }>
+        Array<{
+            path: string;
+            content: string;
+            baseVersion: string;
+            updatedAt: number;
+        }>
     >([]);
     const [storageError, setStorageError] = useState<string | null>(null);
     const storage = useProjectDrafts(accountId, projectId);
     const timer = useRef<number | null>(null);
+    /*
+     * Saving is itself an Inertia visit, so the unsaved-changes guard below
+     * would otherwise ask "leave this page?" before every save — and a user who
+     * declined would never learn that their work was not sent.
+     */
+    const saving = useRef(false);
     const selectedPath = selectedFile?.path ?? null;
 
     // Load any stored drafts for this project on mount. They are offered, never
@@ -64,6 +91,7 @@ export default function EditorPanel({
                     entries.map((entry) => ({
                         path: entry.path,
                         content: entry.content,
+                        baseVersion: entry.baseVersion,
                         updatedAt: entry.updatedAt,
                     })),
                 );
@@ -84,9 +112,9 @@ export default function EditorPanel({
 
         if (timer.current !== null) window.clearTimeout(timer.current);
         timer.current = window.setTimeout(() => {
-            for (const [path, content] of Object.entries(drafts)) {
+            for (const [path, draft] of Object.entries(drafts)) {
                 void storage
-                    .write(baseVersion, path, content)
+                    .write(draft.baseVersion, path, draft.content)
                     .catch((error: unknown) => setStorageError(String(error)));
             }
         }, 600);
@@ -97,47 +125,108 @@ export default function EditorPanel({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [drafts, baseVersion]);
 
-    const changedPaths = useMemo(
-        () => Object.keys(drafts).filter((path) => drafts[path] !== undefined),
-        [drafts],
-    );
+    const changedPaths = useMemo(() => Object.keys(drafts), [drafts]);
 
-    const setValue = useCallback((path: string, value: string) => {
-        setDrafts((current) => ({ ...current, [path]: value }));
-    }, []);
+    /*
+     * Report the edited paths so the file tree can mark them. The identity of
+     * `changedPaths` changes on every keystroke, so the signal is a joined
+     * string: the parent only needs to know when the set itself changes.
+     */
+    const changedKey = changedPaths.join('\n');
+
+    useEffect(() => {
+        onDraftPathsChange(changedKey === '' ? [] : changedKey.split('\n'));
+    }, [changedKey, onDraftPathsChange]);
+
+    const setValue = useCallback(
+        (path: string, value: string) => {
+            setDrafts((current) => ({
+                ...current,
+                [path]: {
+                    content: value,
+                    // Keep the version the edit started from; adopting the
+                    // newest one would claim the edit was made against work the
+                    // user never saw.
+                    baseVersion: current[path]?.baseVersion ?? baseVersion,
+                },
+            }));
+        },
+        [baseVersion],
+    );
 
     const currentValue =
         selectedPath === null
             ? ''
-            : (drafts[selectedPath] ?? selectedFile?.content ?? '');
+            : (drafts[selectedPath]?.content ?? selectedFile?.content ?? '');
 
     function discard(path: string) {
+        const draft = drafts[path];
+
         setDrafts((current) => {
             const next = { ...current };
             delete next[path];
             return next;
         });
-        void storage.delete(baseVersion, path).catch(() => undefined);
+        void storage
+            .delete(draft?.baseVersion ?? baseVersion, path)
+            .catch(() => undefined);
     }
 
-    function acceptRecovered(path: string, content: string) {
-        setDrafts((current) => ({ ...current, [path]: content }));
+    function acceptRecovered(
+        path: string,
+        content: string,
+        recoveredBaseVersion: string,
+    ) {
+        setDrafts((current) => ({
+            ...current,
+            [path]: { content, baseVersion: recoveredBaseVersion },
+        }));
         setRecovery((current) =>
             current.filter((entry) => entry.path !== path),
         );
     }
 
-    function dismissRecovered(path: string) {
+    function dismissRecovered(path: string, recoveredBaseVersion: string) {
         setRecovery((current) =>
             current.filter((entry) => entry.path !== path),
         );
-        void storage.delete(baseVersion, path).catch(() => undefined);
+        void storage.delete(recoveredBaseVersion, path).catch(() => undefined);
     }
 
     function save() {
         if (Object.keys(drafts).length === 0) return;
-        onSave(drafts);
+        saving.current = true;
+        onSave(
+            Object.fromEntries(
+                Object.entries(drafts).map(([path, draft]) => [
+                    path,
+                    draft.content,
+                ]),
+            ),
+        );
     }
+
+    // The request that resolves the drafts is finished, so the guard may arm
+    // again for the next navigation.
+    useEffect(() => {
+        if (!processing) saving.current = false;
+    }, [processing]);
+
+    /*
+     * The server accepted the batch, so the local copies have served their
+     * purpose. Without this they stayed behind: the unsaved-changes guard kept
+     * asking before every navigation, and the recovery banner offered content
+     * the server already had.
+     */
+    useEffect(() => {
+        if (savedTick === 0) return;
+
+        if (timer.current !== null) window.clearTimeout(timer.current);
+        setDrafts({});
+        setRecovery([]);
+        void storage.clearProject().catch(() => undefined);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [savedTick]);
 
     useEffect(() => {
         if (errors.files === undefined) return;
@@ -160,6 +249,8 @@ export default function EditorPanel({
         }
 
         function warnBeforeNavigate() {
+            if (saving.current) return true;
+
             return window.confirm(
                 'Ada perubahan yang belum disimpan. Tinggalkan halaman ini?',
             );
@@ -200,6 +291,7 @@ export default function EditorPanel({
                                         acceptRecovered(
                                             entry.path,
                                             entry.content,
+                                            entry.baseVersion,
                                         )
                                     }
                                     className="rounded-md border px-2 py-0.5 font-semibold"
@@ -208,7 +300,12 @@ export default function EditorPanel({
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => dismissRecovered(entry.path)}
+                                    onClick={() =>
+                                        dismissRecovered(
+                                            entry.path,
+                                            entry.baseVersion,
+                                        )
+                                    }
                                     className="text-muted-foreground rounded-md px-2 py-0.5 font-semibold"
                                 >
                                     Buang
@@ -217,7 +314,15 @@ export default function EditorPanel({
                         ))}
                     </ul>
                     <p className="text-muted-foreground mt-2 text-[10px]">
-                        Draft ditulis terhadap revisi {baseVersion}. Periksa
+                        Draft ditulis terhadap revisi{' '}
+                        {recovery
+                            .map((entry) => entry.baseVersion)
+                            .filter(
+                                (version, index, all) =>
+                                    all.indexOf(version) === index,
+                            )
+                            .join(', ')}
+                        , sedangkan revisi kerja sekarang {baseVersion}. Periksa
                         dulu sebelum menyimpan.
                     </p>
                 </div>

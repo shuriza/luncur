@@ -12,7 +12,14 @@ import {
     Settings,
     UploadCloud,
 } from 'lucide-react';
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import {
+    FormEvent,
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+} from 'react';
 import { toast } from 'sonner';
 import EditorPanel from '@/components/editor-panel';
 import FileExplorer, { type ExplorerFile } from '@/components/file-explorer';
@@ -30,6 +37,18 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+
+/**
+ * Surface the first message of a failed Inertia visit.
+ *
+ * Used by the requests that are fired directly through `router`, because those
+ * have no form of their own to render an error next to.
+ */
+function notifyFailure(messages: Record<string, string>): void {
+    const [message] = Object.values(messages);
+
+    if (message !== undefined) toast.error(message);
+}
 
 type Project = {
     id: string;
@@ -120,8 +139,11 @@ export default function ProjectShow({
     domains,
     readiness,
 }: Props) {
-    const { flash, auth } = usePage().props;
+    const { flash, auth, errors } = usePage().props;
     const [tab, setTab] = useState<Tab>('preview');
+    // Bumped on every accepted editor save, so the editor can drop the local
+    // copies it no longer needs.
+    const [savedTick, setSavedTick] = useState(0);
     const [fileAction, setFileAction] = useState<
         'create' | 'rename' | 'delete' | null
     >(null);
@@ -131,8 +153,57 @@ export default function ProjectShow({
         files: ExplorerFile[];
     } | null>(null);
     const [targetDirectory, setTargetDirectory] = useState('');
+    const [draftPaths, setDraftPaths] = useState<string[]>([]);
+    // The access panel fires its requests directly, so it needs its own busy
+    // signal: `useForm` is only created for the forms on this page.
+    const [busy, setBusy] = useState(false);
     const revisionInput = useRef<HTMLInputElement>(null);
     const assetInput = useRef<HTMLInputElement>(null);
+
+    /*
+     * The tree offers a "changed" filter, which had nothing to filter on: no
+     * code ever set the flag. The editor owns the unsaved edits, so it reports
+     * them and the tree is derived from that.
+     */
+    const explorerFiles = useMemo(() => {
+        const edited = new Set(draftPaths);
+
+        return files.map((file) => ({
+            ...file,
+            changed: edited.has(file.path),
+        }));
+    }, [files, draftPaths]);
+
+    const handleDraftPathsChange = useCallback((paths: string[]) => {
+        setDraftPaths(paths);
+    }, []);
+
+    /*
+     * Keys that a visible control already reports next to itself. Anything else
+     * — a failure raised by a request no form owns — has no other surface, and
+     * used to be written into `errors` and never shown.
+     */
+    const inlineErrorKeys = new Set([
+        // Rendered by the file dialog, the editor panel, the revision form, the
+        // settings form, the publish panel, and the access panel respectively.
+        'path',
+        'content',
+        'upload',
+        'files',
+        'assets',
+        'operations',
+        'name',
+        'slug',
+        'not_found',
+        'routing',
+        'deployment_id',
+        'host',
+        'domain',
+        'base_version',
+    ]);
+    const pageErrors = Object.entries(errors).filter(
+        ([key]) => !inlineErrorKeys.has(key),
+    );
 
     const operation = useForm({
         path: '',
@@ -154,13 +225,6 @@ export default function ProjectShow({
         slug: project.slug,
         base_version: project.lockVersion,
     });
-    const access = useForm({
-        deployment_id: '',
-        label: '',
-        ttl_days: 7,
-        host: '',
-        records: [] as string[],
-    });
     const configure = useForm({
         routing: project.configuration.routing,
         not_found: project.configuration.not_found ?? '',
@@ -170,6 +234,10 @@ export default function ProjectShow({
     useEffect(() => {
         if (flash.success) toast.success(flash.success);
     }, [flash.success]);
+
+    useEffect(() => {
+        if (flash.error) toast.error(flash.error);
+    }, [flash.error]);
 
     useEffect(() => {
         if (flash.shareUrl) {
@@ -222,6 +290,17 @@ export default function ProjectShow({
         };
         const url = `/projects/${project.id}/files`;
 
+        /*
+         * `useForm` captures its initial data once, so `base_version` stayed at
+         * whatever the version was when the page loaded. Any other write in the
+         * meantime — another tab, an upload, a save — would then make this
+         * request look stale and be rejected. Read the version at submit time.
+         */
+        operation.transform((data) => ({
+            ...data,
+            base_version: project.lockVersion,
+        }));
+
         if (fileAction === 'create') operation.post(url, options);
         else if (fileAction === 'rename' && actionFile)
             operation.patch(`${url}/${actionFile.id}`, options);
@@ -252,6 +331,7 @@ export default function ProjectShow({
                 preserveScroll: true,
                 preserveState: true,
                 onSuccess: () => setBatchAction(null),
+                onError: notifyFailure,
             },
         );
     }
@@ -266,7 +346,10 @@ export default function ProjectShow({
         }));
         editorSave.post(`/projects/${project.id}/files/batch-update`, {
             preserveScroll: true,
-            onSuccess: () => toast.success('Revisi kerja disimpan.'),
+            onSuccess: () => {
+                setSavedTick((tick) => tick + 1);
+                toast.success('Revisi kerja disimpan.');
+            },
         });
     }
 
@@ -297,6 +380,7 @@ export default function ProjectShow({
         router.post(`/projects/${project.id}/files/assets`, payload, {
             forceFormData: true,
             preserveScroll: true,
+            onError: notifyFailure,
             onSuccess: () => {
                 input.value = '';
                 toast.success('Aset disimpan sebagai revisi kerja baru.');
@@ -304,22 +388,36 @@ export default function ProjectShow({
         });
     }
 
-    function publishRevision(revisionToPublish: Revision, note = '') {
+    function publishRevision(deploymentId: string, note = '') {
         publish.transform(() => ({
             base_version: project.lockVersion,
             note,
         }));
         publish.post(
-            `/projects/${project.id}/deployments/${revisionToPublish.id}/publish`,
+            `/projects/${project.id}/deployments/${deploymentId}/publish`,
             { preserveScroll: true },
         );
+    }
+
+    /**
+     * Publish the working revision.
+     *
+     * The page already knows which revision that is, so it must not be looked
+     * up in `deployments` — that list is one page of a paginated history, and a
+     * project with more revisions than fit on a page would leave the button
+     * silently doing nothing.
+     */
+    function publishWorkingRevision() {
+        if (project.workingDeploymentId === null) return;
+
+        publishRevision(project.workingDeploymentId, publish.data.note);
     }
 
     function restoreRevision(revisionToRestore: Revision) {
         router.post(
             `/projects/${project.id}/deployments/${revisionToRestore.id}/restore`,
             { base_version: project.lockVersion },
-            { preserveScroll: true },
+            { preserveScroll: true, onError: notifyFailure },
         );
     }
 
@@ -334,17 +432,25 @@ export default function ProjectShow({
         router.post(
             `/projects/${project.id}/unpublish`,
             { base_version: project.lockVersion },
-            { preserveScroll: true },
+            { preserveScroll: true, onError: notifyFailure },
         );
     }
 
     function saveSettings(event: FormEvent) {
         event.preventDefault();
+        settings.transform((data) => ({
+            ...data,
+            base_version: project.lockVersion,
+        }));
         settings.patch(`/projects/${project.id}`, { preserveScroll: true });
     }
 
     function saveConfiguration(event: FormEvent) {
         event.preventDefault();
+        configure.transform((data) => ({
+            ...data,
+            base_version: project.lockVersion,
+        }));
         configure.post(`/projects/${project.id}/configuration`, {
             preserveScroll: true,
         });
@@ -389,6 +495,23 @@ export default function ProjectShow({
     return (
         <>
             <Head title={project.name} />
+
+            {pageErrors.length > 0 && (
+                <div
+                    role="alert"
+                    className="mb-4 rounded-xl border border-red-300 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                >
+                    <p className="font-bold">
+                        Permintaan terakhir tidak dapat diproses.
+                    </p>
+                    <ul className="mt-1 space-y-0.5">
+                        {pageErrors.map(([key, message]) => (
+                            <li key={key}>{message}</li>
+                        ))}
+                    </ul>
+                </div>
+            )}
+
             <Dialog
                 open={fileAction !== null}
                 onOpenChange={(open) => {
@@ -755,18 +878,9 @@ export default function ProjectShow({
                                             <button
                                                 type="button"
                                                 disabled={publish.processing}
-                                                onClick={() => {
-                                                    const working =
-                                                        deployments.data.find(
-                                                            (item) =>
-                                                                item.isWorking,
-                                                        );
-                                                    if (working)
-                                                        publishRevision(
-                                                            working,
-                                                            publish.data.note,
-                                                        );
-                                                }}
+                                                onClick={() =>
+                                                    publishWorkingRevision()
+                                                }
                                                 className="w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
                                             >
                                                 Publikasikan revisi kerja
@@ -784,17 +898,7 @@ export default function ProjectShow({
                                     <button
                                         type="button"
                                         disabled={publish.processing}
-                                        onClick={() => {
-                                            const working =
-                                                deployments.data.find(
-                                                    (item) => item.isWorking,
-                                                );
-                                            if (working)
-                                                publishRevision(
-                                                    working,
-                                                    publish.data.note,
-                                                );
-                                        }}
+                                        onClick={() => publishWorkingRevision()}
                                         className="w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
                                     >
                                         Publikasikan sekarang
@@ -821,7 +925,7 @@ export default function ProjectShow({
                     <section className="grid items-start gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
                         <div className="luncur-card flex max-h-[75vh] min-h-0 flex-col overflow-hidden rounded-2xl">
                             <FileExplorer
-                                files={files}
+                                files={explorerFiles}
                                 selectedId={selectedFile?.id ?? null}
                                 onSelect={selectFile}
                                 onCreate={(directory) =>
@@ -868,6 +972,8 @@ export default function ProjectShow({
                                 selectedFile={selectedFile}
                                 onSave={saveEditorChanges}
                                 processing={editorSave.processing}
+                                savedTick={savedTick}
+                                onDraftPathsChange={handleDraftPathsChange}
                                 errors={{
                                     ...editorSave.errors,
                                     ...operation.errors,
@@ -890,7 +996,7 @@ export default function ProjectShow({
                                 nextUrl: deployments.next_page_url,
                                 total: deployments.total,
                             }}
-                            onPublish={(item) => publishRevision(item)}
+                            onPublish={(item) => publishRevision(item.id)}
                             onRestore={restoreRevision}
                             busy={publish.processing}
                             canPublish={!project.isSuspended}
@@ -942,39 +1048,64 @@ export default function ProjectShow({
                             domains={domains}
                             revisions={revisionOptions}
                             shareUrl={flash.shareUrl ?? null}
-                            processing={access.processing}
-                            errors={access.errors}
+                            processing={busy}
+                            errors={errors}
                             onCreateShare={(payload) => {
                                 router.post(
                                     `/projects/${project.id}/shares`,
                                     payload,
-                                    { preserveScroll: true },
+                                    {
+                                        preserveScroll: true,
+                                        onStart: () => setBusy(true),
+                                        onFinish: () => setBusy(false),
+                                        onError: notifyFailure,
+                                    },
                                 );
                             }}
                             onRevokeShare={(share) => {
                                 router.delete(
                                     `/projects/${project.id}/shares/${share.id}`,
-                                    { preserveScroll: true },
+                                    {
+                                        preserveScroll: true,
+                                        onStart: () => setBusy(true),
+                                        onFinish: () => setBusy(false),
+                                        onError: notifyFailure,
+                                    },
                                 );
                             }}
                             onAddDomain={(host) => {
                                 router.post(
                                     `/projects/${project.id}/domains`,
                                     { host },
-                                    { preserveScroll: true },
+                                    {
+                                        preserveScroll: true,
+                                        onStart: () => setBusy(true),
+                                        onFinish: () => setBusy(false),
+                                        onError: notifyFailure,
+                                    },
                                 );
                             }}
                             onVerifyDomain={(domain) => {
                                 router.post(
                                     `/projects/${project.id}/domains/${domain.id}/verify`,
                                     {},
-                                    { preserveScroll: true },
+                                    {
+                                        preserveScroll: true,
+                                        onStart: () => setBusy(true),
+                                        onFinish: () => setBusy(false),
+                                        onError: notifyFailure,
+                                    },
                                 );
                             }}
                             onRemoveDomain={(domain) => {
                                 router.delete(
                                     `/projects/${project.id}/domains/${domain.id}`,
-                                    { preserveScroll: true },
+                                    {
+                                        preserveScroll: true,
+                                        onStart: () => setBusy(true),
+                                        onFinish: () => setBusy(false),
+                                        onError: notifyFailure,
+                                    },
                                 );
                             }}
                         />

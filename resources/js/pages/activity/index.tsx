@@ -6,7 +6,7 @@ type Event = {
     action: string;
     details: Record<string, unknown>;
     actor: string | null;
-    project: { name: string; slug: string } | null;
+    project: { id: string; name: string; slug: string } | null;
     createdAt: string | null;
 };
 
@@ -75,7 +75,7 @@ export default function ActivityIndex({
                                     </span>
                                     {event.project && (
                                         <Link
-                                            href={`/projects/${event.project.slug}`}
+                                            href={`/projects/${event.project.id}`}
                                             className="text-xs font-semibold text-blue-700 underline underline-offset-2 dark:text-blue-300"
                                         >
                                             {event.project.name}

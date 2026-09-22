@@ -27,7 +27,7 @@ import type { NavItem } from '@/types';
 const mainNavItems: NavItem[] = [
     { title: 'Proyek', href: dashboard(), icon: LayoutGrid },
     { title: 'Template', href: '/dashboard#templates', icon: LayoutTemplate },
-    { title: 'Integrasi', href: '/dashboard#integrations', icon: Blocks },
+    { title: 'Integrasi', href: '/dashboard#integrasi', icon: Blocks },
 ];
 
 const footerNavItems: NavItem[] = [
