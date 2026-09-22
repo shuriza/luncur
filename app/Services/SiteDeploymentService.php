@@ -157,10 +157,20 @@ class SiteDeploymentService
 
             return $this->commitStaging($deployment, $project, $staging);
         } catch (\Throwable $exception) {
-            File::deleteDirectory($staging);
             $this->failDeployment($deployment, $this->failureReason($exception));
 
             throw $exception;
+        } finally {
+            /*
+             * The commit consumes the staging directory by moving it, so this
+             * only fires when the work was abandoned: a rejected archive, or a
+             * duplicate attempt that found the revision already committed and
+             * returned the existing one. Without it, each of those left a full
+             * copy of the site behind.
+             */
+            if (File::isDirectory($staging)) {
+                File::deleteDirectory($staging);
+            }
         }
     }
 
@@ -281,7 +291,14 @@ class SiteDeploymentService
             throw ValidationException::withMessages(['operations' => 'Tidak ada operasi file yang dikirim.']);
         }
 
-        return $this->applyOperations($project, $actor, $expectedVersion, $operations, 'editor');
+        return $this->applyOperations(
+            $project,
+            $actor,
+            $expectedVersion,
+            $operations,
+            'editor',
+            errorField: 'operations',
+        );
     }
 
     /**
@@ -309,7 +326,14 @@ class SiteDeploymentService
             throw ValidationException::withMessages(['files' => 'Tidak ada perubahan yang dikirim.']);
         }
 
-        return $this->applyOperations($project, $actor, $expectedVersion, $operations, 'editor');
+        return $this->applyOperations(
+            $project,
+            $actor,
+            $expectedVersion,
+            $operations,
+            'editor',
+            errorField: 'files',
+        );
     }
 
     /**
@@ -377,6 +401,10 @@ class SiteDeploymentService
                 originalName: implode(', ', array_keys($contents)),
                 expectedVersion: $expectedVersion,
             );
+        } catch (ValidationException $exception) {
+            File::deleteDirectory($staging);
+
+            throw ValidationException::withMessages($this->remapErrors($exception->errors(), 'assets'));
         } catch (\Throwable $exception) {
             File::deleteDirectory($staging);
 
@@ -394,6 +422,7 @@ class SiteDeploymentService
         array $operations,
         string $source,
         ?DeploymentFile $file = null,
+        string $errorField = 'path',
     ): Deployment {
         $project->refresh();
         if ($expectedVersion !== null && $project->lock_version !== $expectedVersion) {
@@ -435,7 +464,7 @@ class SiteDeploymentService
                 throw $exception;
             }
         } catch (ValidationException $exception) {
-            throw ValidationException::withMessages($this->remapErrors($exception->errors()));
+            throw ValidationException::withMessages($this->remapErrors($exception->errors(), $errorField));
         }
     }
 
@@ -617,15 +646,20 @@ class SiteDeploymentService
     }
 
     /**
-     * File dialogs use `path`; the archive pipeline uses `upload`.
+     * Report a whole-revision failure against the field the caller's form owns.
+     *
+     * The upload path is the only one that naturally reports on `upload`, but
+     * the form that triggered it is a file form, a batch form, or the editor.
+     * Leaving the message on a field nothing renders made the refusal look like
+     * a button that did nothing.
      *
      * @param  array<string, list<string>>  $errors
      * @return array<string, list<string>>
      */
-    private function remapErrors(array $errors): array
+    private function remapErrors(array $errors, string $field): array
     {
-        if (isset($errors['upload']) && ! isset($errors['path'])) {
-            $errors['path'] = $errors['upload'];
+        if (isset($errors['upload']) && ! isset($errors[$field])) {
+            $errors[$field] = $errors['upload'];
             unset($errors['upload']);
         }
 
@@ -899,7 +933,9 @@ class SiteDeploymentService
 
         return $this->commitManifest(
             project: $project,
-            actor: null,
+            // The revision already carries its actor; passing it on lets the
+            // commit apply the account ceiling to the reserved flow too.
+            actor: $deployment->actor,
             staging: $staging,
             manifest: $manifest,
             totalSize: $totalSize,
@@ -947,6 +983,7 @@ class SiteDeploymentService
         ?Deployment $reserved = null,
     ): Deployment {
         $finalDirectory = null;
+        $moved = false;
 
         try {
             return DB::transaction(function () use (
@@ -961,13 +998,56 @@ class SiteDeploymentService
                 $note,
                 $reserved,
                 &$finalDirectory,
+                &$moved,
             ): Deployment {
                 $current = Project::whereKey($project->id)->lockForUpdate()->first();
                 if (! $current instanceof Project) {
                     abort(404);
                 }
+
+                /*
+                 * A retried job can enter while the first attempt is still in
+                 * flight, and the project lock serialises the two attempts, so
+                 * the loser arrives here after the winner has committed. Without
+                 * this check the loser tried to move its staging directory onto
+                 * the winner's, failed, and then deleted it in the handler
+                 * below — destroying a revision the database still reported as
+                 * ready and the project still served.
+                 */
+                if ($reserved !== null) {
+                    $locked = Deployment::whereKey($reserved->id)->lockForUpdate()->first();
+                    if (! $locked instanceof Deployment) {
+                        abort(404);
+                    }
+
+                    if ($locked->isReady()) {
+                        return $locked->load('files');
+                    }
+
+                    $reserved = $locked;
+                }
+
                 if ($expectedVersion !== null && $current->lock_version !== $expectedVersion) {
                     throw StaleProjectException::forField('base_version');
+                }
+
+                /*
+                 * Every path that produces a revision funnels through here, so
+                 * this is the one place that can guarantee the account ceiling.
+                 * The check lives inside the transaction, and the account row is
+                 * locked first: a check outside the transaction would let two
+                 * concurrent requests both observe the same free space.
+                 *
+                 * Space already held by this revision's own reservation is not
+                 * charged twice.
+                 */
+                if ($actor !== null) {
+                    User::whereKey($actor->id)->lockForUpdate()->first();
+
+                    app(StorageQuotaService::class)->assertCapacity(
+                        $actor,
+                        max(0, $totalSize - (int) ($reserved->reserved_size ?? 0)),
+                    );
                 }
 
                 $deployment = $reserved ?? $project->deployments()->create([
@@ -984,9 +1064,21 @@ class SiteDeploymentService
                 $finalDirectory = $this->directory($project, $deployment);
                 File::ensureDirectoryExists(dirname($finalDirectory));
 
+                // Never move onto a directory that already holds this
+                // revision's files: `moveDirectory` would fail, and the failure
+                // path below would then remove content this invocation did not
+                // create.
+                if (File::isDirectory($finalDirectory) && File::allFiles($finalDirectory) !== []) {
+                    throw ValidationException::withMessages([
+                        'upload' => 'Revisi ini sudah memiliki berkas. Muat ulang halaman sebelum mencoba lagi.',
+                    ]);
+                }
+
                 if (! File::moveDirectory($staging, $finalDirectory)) {
                     throw ValidationException::withMessages(['upload' => 'Deployment tidak dapat dipublikasikan.']);
                 }
+
+                $moved = true;
 
                 $deployment->files()->createMany($manifest);
                 $deployment->forceFill([
@@ -1014,7 +1106,9 @@ class SiteDeploymentService
                 return $deployment->load('files');
             });
         } catch (\Throwable $exception) {
-            if ($finalDirectory !== null) {
+            // Only remove what this invocation put there. Deleting on any
+            // failure is what turned a rejected retry into data loss.
+            if ($moved && $finalDirectory !== null) {
                 File::deleteDirectory($finalDirectory);
             }
 

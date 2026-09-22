@@ -31,15 +31,19 @@ class ProjectService
         'storage', 'up', 'user', 'vendor',
     ];
 
-    public function create(User $owner, string $name, ?string $slug): Project
+    /**
+     * @param  array{routing?: string, not_found?: string|null}|null  $configuration
+     *                                                                                null keeps the installation default
+     */
+    public function create(User $owner, string $name, ?string $slug, ?array $configuration = null): Project
     {
-        return DB::transaction(function () use ($owner, $name, $slug): Project {
+        return DB::transaction(function () use ($owner, $name, $slug, $configuration): Project {
             $resolved = $this->availableSlug($slug ?? $name);
 
             $project = $owner->projects()->create([
                 'name' => $name,
                 'slug' => $resolved,
-                'configuration' => config('luncur.default_configuration'),
+                'configuration' => $configuration ?? config('luncur.default_configuration'),
                 'lock_version' => 0,
             ]);
 

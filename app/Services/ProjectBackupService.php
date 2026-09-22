@@ -121,6 +121,10 @@ class ProjectBackupService
             owner: $owner,
             name: (string) ($manifest['project']['name'] ?? 'Proyek impor'),
             slug: null,
+            // The archive carries the serving configuration, so an imported
+            // site resumes with the routing and 404 document it was exported
+            // with instead of silently reverting to the installation default.
+            configuration: $this->importedConfiguration($manifest),
         );
 
         $staging = $this->stagingDirectory();
@@ -222,6 +226,38 @@ class ProjectBackupService
         return $manifest;
     }
 
+    /**
+     * Read the serving configuration out of an untrusted manifest.
+     *
+     * The archive is user input, so only the two known keys are honoured and
+     * only with values the release service would itself accept. Anything else
+     * falls back to the installation default rather than failing the import:
+     * the files are the payload, the configuration is a preference.
+     *
+     * @param  array<string, mixed>  $manifest
+     * @return array{routing: string, not_found: string|null}
+     */
+    private function importedConfiguration(array $manifest): array
+    {
+        /** @var array{routing?: string, not_found?: string|null}|null $configuration */
+        $configuration = is_array($manifest['configuration'] ?? null) ? $manifest['configuration'] : null;
+
+        if ($configuration === null) {
+            /** @var array{routing: string, not_found: string|null} $default */
+            $default = config('luncur.default_configuration');
+
+            return $default;
+        }
+
+        $routing = ($configuration['routing'] ?? null) === 'spa' ? 'spa' : 'static';
+        $notFound = $configuration['not_found'] ?? null;
+
+        return [
+            'routing' => $routing,
+            'not_found' => is_string($notFound) && $notFound !== '' ? ltrim($notFound, '/') : null,
+        ];
+    }
+
     private function extract(UploadedFile $upload): string
     {
         $directory = $this->stagingDirectory();
@@ -234,6 +270,8 @@ class ProjectBackupService
         }
 
         try {
+            $declared = 0;
+
             for ($index = 0; $index < $zip->numFiles; $index++) {
                 $stat = $zip->statIndex($index);
                 if ($stat === false) {
@@ -242,16 +280,56 @@ class ProjectBackupService
 
                 $name = str_replace('\\', '/', $stat['name']);
                 $this->safePath(rtrim($name, '/'));
+                $declared += max(0, (int) $stat['size']);
+            }
+
+            /*
+             * An archive's central directory states how large its contents are
+             * but is not obliged to be truthful, so this is only a first gate.
+             * The real guard is the free-space check below: extraction must not
+             * be able to fill the disk before the file count and byte limits in
+             * the deployment manifest are ever consulted.
+             */
+            if ($declared > SiteDeploymentService::MAX_EXTRACTED_BYTES || ! $this->hasRoomFor($declared)) {
+                throw ValidationException::withMessages([
+                    'backup' => 'Cadangan terlalu besar untuk dipulihkan pada server ini.',
+                ]);
             }
 
             if (! $zip->extractTo($directory)) {
                 throw ValidationException::withMessages(['backup' => 'Cadangan tidak dapat diekstrak.']);
             }
+
+            if ($this->extractedBytes($directory) > SiteDeploymentService::MAX_EXTRACTED_BYTES) {
+                throw ValidationException::withMessages([
+                    'backup' => 'Isi cadangan melampaui batas 50 MB.',
+                ]);
+            }
+        } catch (\Throwable $exception) {
+            // A rejected archive must not leave its partial contents behind:
+            // the caller only cleans up after a successful extraction.
+            File::deleteDirectory($directory);
+
+            throw $exception;
         } finally {
             $zip->close();
         }
 
         return $directory;
+    }
+
+    /**
+     * Measured after extraction, because the declared sizes cannot be trusted.
+     */
+    private function extractedBytes(string $directory): int
+    {
+        $total = 0;
+
+        foreach (File::allFiles($directory) as $file) {
+            $total += (int) $file->getSize();
+        }
+
+        return $total;
     }
 
     private function safePath(string $path): string

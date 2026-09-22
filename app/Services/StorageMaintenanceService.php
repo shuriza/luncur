@@ -27,7 +27,8 @@ class StorageMaintenanceService
      *     missing_directories: list<string>,
      *     incomplete_directories: list<string>,
      *     stale_staging: list<string>,
-     *     stale_exports: list<string>
+     *     stale_exports: list<string>,
+     *     stale_incoming: list<string>
      * }
      */
     public function inspect(): array
@@ -76,8 +77,28 @@ class StorageMaintenanceService
             'incomplete_directories' => $incomplete,
             'stale_staging' => $this->staleDirectories(storage_path('app/private/staging'), 3600),
             'stale_exports' => $this->staleFiles(storage_path('app/private/exports'), 3600),
+            'stale_incoming' => $this->staleFiles($this->incomingRoot(), self::INCOMING_MINIMUM_AGE),
         ];
     }
+
+    /**
+     * Parked uploads awaiting a queue worker.
+     *
+     * A queued deployment's archive lives here until the worker consumes it,
+     * and a job that never runs — queue down, worker killed before its `finally`
+     * — leaves the file behind. Nothing else notices it, so it has to be
+     * reported here or it is invisible storage growth.
+     */
+    private function incomingRoot(): string
+    {
+        return storage_path('app/private/deployments/incoming');
+    }
+
+    /**
+     * A parked upload is only removable long after any queued job could still
+     * claim it: the job retries for minutes, not days.
+     */
+    private const INCOMING_MINIMUM_AGE = 86400;
 
     /**
      * A path key that does not depend on the platform's separator.
@@ -117,6 +138,22 @@ class StorageMaintenanceService
 
         foreach ($report['stale_exports'] as $file) {
             if (! $this->olderThan($file, $minimumAgeSeconds)) {
+                $kept++;
+
+                continue;
+            }
+
+            File::delete($file);
+            $removed++;
+        }
+
+        // Parked uploads get the age floor, not the caller's window: a queued
+        // job may still be waiting for a worker, and deleting its archive would
+        // fail a deployment the user already paid space for.
+        $incomingFloor = max($minimumAgeSeconds, self::INCOMING_MINIMUM_AGE);
+
+        foreach ($report['stale_incoming'] as $file) {
+            if (! $this->olderThan($file, $incomingFloor)) {
                 $kept++;
 
                 continue;
