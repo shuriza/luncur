@@ -119,6 +119,58 @@ class ProjectWorkflowTest extends TestCase
     }
 
     /**
+     * Root-relative URLs in `srcset`, in a `style` attribute, and in a <style>
+     * block are rewritten like any other reference.
+     *
+     * The injected <base href> cannot rescue them: an origin-absolute path
+     * ignores the base, so every one of these resolved to the app root and 404'd.
+     */
+    public function test_root_relative_urls_are_rewritten_in_srcset_and_inline_css(): void
+    {
+        $user = User::factory()->create();
+        $upload = $this->zipUpload([
+            'index.html' => implode('', [
+                '<img srcset="/img/1x.png 1x, /img/2x.png 2x" src="/img/1x.png" alt="a">',
+                '<div style="background:url(/img/attr.png)"></div>',
+                '<style>body{background:url("/img/block.png")}</style>',
+            ]),
+            'img/1x.png' => 'satu',
+            'img/2x.png' => 'dua',
+            'img/attr.png' => 'attr',
+            'img/block.png' => 'block',
+        ]);
+
+        $this->actingAs($user)->post(route('projects.store'), [
+            'name' => 'Gambar',
+            'slug' => 'gambar',
+            'upload' => $upload,
+        ]);
+
+        $project = Project::query()->where('slug', 'gambar')->firstOrFail();
+        $this->publishWorking($project, $user);
+
+        $page = $this->get('/s/gambar/')->assertOk();
+        $prefix = $this->assetPrefix($page->getContent());
+
+        $this->assertStringContainsString(
+            'srcset="'.$prefix.'img/1x.png 1x, '.$prefix.'img/2x.png 2x"',
+            $page->getContent(),
+        );
+        $this->assertStringContainsString(
+            'style="background:url('.$prefix.'img/attr.png)"',
+            $page->getContent(),
+        );
+        $this->assertStringContainsString(
+            'body{background:url("'.$prefix.'img/block.png")}',
+            $page->getContent(),
+        );
+
+        foreach (['1x', '2x', 'attr', 'block'] as $name) {
+            $this->get($prefix.'img/'.$name.'.png')->assertOk();
+        }
+    }
+
+    /**
      * Saving work and publishing it are separate actions: editing must never
      * change what visitors see.
      */

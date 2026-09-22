@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\ApiToken;
+use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\User;
 use App\Services\ProjectAccessService;
@@ -392,6 +393,152 @@ class ReleaseAndAccessTest extends TestCase
         $this->assertSame(0, $importer->apiTokens()->count());
 
         File::delete($archive);
+    }
+
+    /**
+     * A backup carries the serving configuration, so an imported site resumes
+     * with the routing it was exported with instead of the installation default.
+     */
+    public function test_a_backup_round_trips_the_serving_configuration(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Konfig', 'konfig');
+        $deployment = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Shell</h1>',
+            '404.html' => '<h1>Tidak ada</h1>',
+        ]));
+
+        app(ProjectReleaseService::class)->publish(
+            project: $project->refresh(),
+            actor: $owner,
+            deployment: $deployment,
+            configuration: ['routing' => 'spa', 'not_found' => '404.html'],
+            expectedVersion: $project->lock_version,
+        );
+
+        $archive = app(ProjectBackupService::class)->export($project->refresh(), $deployment);
+        $importer = User::factory()->create();
+
+        $imported = app(ProjectBackupService::class)->import(
+            $importer,
+            new UploadedFile($archive, 'backup.zip', 'application/zip', UPLOAD_ERR_OK, true),
+        );
+
+        $this->assertSame(
+            ['routing' => 'spa', 'not_found' => '404.html'],
+            $imported->fresh()->servingConfiguration(),
+        );
+
+        File::delete($archive);
+    }
+
+    /**
+     * Extraction is bounded before it runs, not after.
+     */
+    public function test_a_backup_larger_than_the_extraction_limit_is_refused(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Besar', 'besar');
+        $deployment = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Kecil</h1>'));
+
+        $archive = app(ProjectBackupService::class)->export($project, $deployment);
+        $manifest = json_decode(
+            (string) file_get_contents('zip://'.str_replace('\\', '/', $archive).'#luncur-backup.json'),
+            true,
+            flags: JSON_THROW_ON_ERROR,
+        );
+
+        // Declare an entry far past the ceiling; the guard must read the archive
+        // before it writes anything to disk.
+        $zip = new ZipArchive;
+        $zip->open($archive);
+        $manifest['files'][] = ['path' => 'raksasa.bin', 'size' => PHP_INT_MAX, 'sha256' => str_repeat('a', 64)];
+        $zip->addFromString('luncur-backup.json', json_encode($manifest, JSON_THROW_ON_ERROR));
+        $zip->close();
+
+        $importer = User::factory()->create();
+
+        try {
+            app(ProjectBackupService::class)->import(
+                $importer,
+                new UploadedFile($archive, 'backup.zip', 'application/zip', UPLOAD_ERR_OK, true),
+            );
+            $this->fail('An oversized backup must be refused.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('backup', $exception->errors());
+        }
+
+        $this->assertSame(0, $importer->projects()->count());
+        File::delete($archive);
+    }
+
+    /**
+     * A parked upload left behind by a queue that never ran is reported and
+     * reclaimed, so it cannot grow storage invisibly.
+     */
+    public function test_maintenance_reports_and_prunes_parked_uploads(): void
+    {
+        $owner = User::factory()->create();
+        $this->makeProject($owner, 'Antre', 'antre');
+
+        $parked = storage_path('app/private/deployments/incoming/'.str_repeat('b', 26).'-site.zip');
+        $recent = storage_path('app/private/deployments/incoming/'.str_repeat('c', 26).'-site.zip');
+        File::ensureDirectoryExists(dirname($parked));
+        file_put_contents($parked, 'zip');
+        file_put_contents($recent, 'zip');
+        touch($parked, time() - (3 * 86400));
+        touch($recent, time() - 3600);
+
+        $service = app(StorageMaintenanceService::class);
+        $reported = array_map(
+            static fn (string $path): string => str_replace('\\', '/', $path),
+            $service->inspect()['stale_incoming'],
+        );
+        $this->assertContains(str_replace('\\', '/', $parked), $reported);
+        $this->assertNotContains(str_replace('\\', '/', $recent), $reported);
+
+        // A window shorter than the floor still must not delete the recent one: a
+        // queued job may be waiting for a worker.
+        $service->prune(60);
+        $this->assertFileExists($recent);
+        $this->assertFileDoesNotExist($parked);
+    }
+
+    /**
+     * An idempotency key is scoped to a project.
+     *
+     * One pipeline deploying several sites reuses its own run id as the key. The
+     * key was unique per actor, so the second project's request was rejected as
+     * a conflicting reuse instead of being recorded separately.
+     */
+    public function test_an_idempotency_key_can_be_reused_across_projects(): void
+    {
+        $owner = User::factory()->create();
+        $first = $this->makeProject($owner, 'Satu', 'satu');
+        $second = $this->makeProject($owner, 'Dua', 'dua');
+
+        $tokens = [];
+        foreach ([$first, $second] as $project) {
+            $tokens[$project->id] = app(ProjectAccessService::class)->createToken(
+                user: $owner,
+                project: $project->refresh(),
+                name: 'CI',
+                scopes: [ApiToken::SCOPE_DEPLOY],
+                ttlDays: 30,
+            )['plaintext'];
+        }
+
+        foreach ([$first, $second] as $project) {
+            $this->withHeader('Authorization', 'Bearer '.$tokens[$project->id])
+                ->postJson('/api/projects/'.$project->id.'/deployments', [
+                    'upload' => $this->htmlUpload('<h1>'.$project->slug.'</h1>'),
+                    'idempotency_key' => 'run-42',
+                ])
+                ->assertCreated();
+        }
+
+        $this->assertSame(1, $first->fresh()->deployments()->count());
+        $this->assertSame(1, $second->fresh()->deployments()->count());
     }
 
     public function test_a_backup_with_a_tampered_manifest_is_rejected(): void
@@ -817,5 +964,246 @@ class ReleaseAndAccessTest extends TestCase
         $this->actingAs($intruder)->post(route('shares.store', $project), ['deployment_id' => 'x'])->assertForbidden();
         $this->actingAs($intruder)->get(route('deployments.backup', [$project, $project->working_deployment_id]))->assertForbidden();
         $this->actingAs($intruder)->post(route('storage.projects.purge', $project))->assertForbidden();
+    }
+
+    /**
+     * A pending hostname must not be able to hijack a request.
+     *
+     * The public route resolves a custom host before it looks at the slug, so a
+     * domain that had not proven ownership used to serve whatever project
+     * claimed it — for any slug in the URL. The DNS record the whole flow exists
+     * to obtain was decorative.
+     */
+    public function test_an_unverified_domain_cannot_serve_content(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Hijack', 'hijack');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Rahasia</h1>'));
+        $this->publish($project, $owner);
+
+        $this->get('/s/hijack/')->assertOk()->assertSee('Rahasia');
+
+        $domain = app(ProjectAccessService::class)->addDomain($project, $owner, 'belum-verifikasi.test');
+        $this->assertSame('pending', $domain->status);
+
+        // Another project's slug, reached with the pending host.
+        $this->get('http://belum-verifikasi.test/s/proyek-lain/')
+            ->assertNotFound();
+
+        $this->assertNull(app(ProjectAccessService::class)->resolveHost('belum-verifikasi.test'));
+    }
+
+    /**
+     * Publishing must not reset routing the client never mentioned.
+     *
+     * The dashboard sends only a note and a version. Defaulting an absent
+     * `routing` to `static` took a SPA site off SPA routing on the next publish.
+     */
+    public function test_publishing_without_a_configuration_keeps_spa_routing(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Spa', 'spa');
+        app(SiteDeploymentService::class)->deployUpload(
+            $project,
+            $owner,
+            $this->zipUpload(['index.html' => '<h1>Shell</h1>', 'app.js' => 'void 0;']),
+        );
+        $this->publish($project, $owner);
+
+        app(ProjectReleaseService::class)->reconfigure(
+            project: $project->refresh(),
+            actor: $owner,
+            configuration: ['routing' => 'spa', 'not_found' => null],
+            expectedVersion: $project->lock_version,
+        );
+
+        $this->get('/s/spa/rute-dalam-spa')->assertOk()->assertSee('Shell');
+
+        $this->actingAs($owner)
+            ->post(route('deployments.publish', [$project, $project->refresh()->working_deployment_id]), [
+                'base_version' => $project->lock_version,
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        $this->assertSame('spa', $project->refresh()->servingConfiguration()['routing']);
+        $this->get('/s/spa/rute-dalam-spa')->assertOk()->assertSee('Shell');
+    }
+
+    /**
+     * A configured 404 document must not disable SPA routing.
+     *
+     * Under SPA routing a document request is the application's own route, so it
+     * outranks the 404 document. Checking the 404 document first meant adding one
+     * silently broke every deep link.
+     */
+    public function test_a_not_found_document_does_not_disable_spa_deep_links(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Spa404', 'spa404');
+        app(SiteDeploymentService::class)->deployUpload(
+            $project,
+            $owner,
+            $this->zipUpload([
+                'index.html' => '<h1>Shell</h1>',
+                '404.html' => '<h1>Tidak ada</h1>',
+                'app.js' => 'void 0;',
+            ]),
+        );
+        $this->publish($project, $owner);
+
+        app(ProjectReleaseService::class)->reconfigure(
+            project: $project->refresh(),
+            actor: $owner,
+            configuration: ['routing' => 'spa', 'not_found' => '404.html'],
+            expectedVersion: $project->lock_version,
+        );
+
+        $this->get('/s/spa404/rute-dalam-spa')->assertOk()->assertSee('Shell');
+        $this->get('/s/spa404/hilang.js')->assertNotFound()->assertSee('Tidak ada');
+    }
+
+    /**
+     * The activity feed links to projects by the key the routes use.
+     */
+    public function test_the_activity_feed_links_projects_by_id(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Aktivitas', 'aktivitas');
+
+        $this->actingAs($owner)
+            ->get(route('activity.index'))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('events.data.0.project.id', $project->id)
+                ->where('events.data.0.project.slug', 'aktivitas'));
+
+        $this->actingAs($owner)->get(route('projects.show', $project))->assertOk();
+    }
+
+    /**
+     * The account ceiling applies to every path that produces a revision.
+     *
+     * Only the upload path checked it, so an account at its limit could still
+     * grow without bound through the editor, file creation, asset upload, and
+     * restore.
+     */
+    public function test_the_quota_applies_to_editor_and_asset_revisions(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Batas', 'batas');
+        $service = app(SiteDeploymentService::class);
+        $deployment = $service->deployUpload($project, $owner, $this->htmlUpload('<h1>Isi</h1>'));
+        $file = $deployment->files->firstWhere('path', 'index.html');
+
+        // Just above what the account already holds, so any growth is refused.
+        $used = app(StorageQuotaService::class)->used($owner->refresh());
+        config(['luncur.account_storage_bytes' => $used]);
+
+        $this->actingAs($owner)
+            ->post(route('files.batch-update', $project), [
+                'files' => [['path' => 'index.html', 'content' => '<h1>Isi yang jauh lebih panjang dari sebelumnya</h1>']],
+                'base_version' => $project->fresh()->lock_version,
+            ])
+            ->assertSessionHasErrors('files');
+
+        $this->actingAs($owner)
+            ->post(route('files.store', $project), [
+                'path' => 'catatan.txt',
+                'content' => str_repeat('x', 2048),
+                'base_version' => $project->fresh()->lock_version,
+            ])
+            ->assertSessionHasErrors('path');
+
+        $this->actingAs($owner)
+            ->post(route('files.assets', $project), [
+                'directory' => '',
+                'base_version' => $project->fresh()->lock_version,
+                'assets' => [UploadedFile::fake()->image('besar.png', 400, 400)],
+            ])
+            ->assertSessionHasErrors('assets');
+
+        $this->assertSame(
+            $deployment->id,
+            $project->fresh()->working_deployment_id,
+            'A refused revision must not become the working copy.',
+        );
+    }
+
+    /**
+     * A retried job for an already-committed revision must not destroy it.
+     *
+     * Two attempts can overlap: the second finds the row still processing,
+     * reruns the whole path, and — before this was fixed — failed to move its
+     * staging directory onto the committed one and then deleted that directory
+     * in its failure handler, leaving the project pointing at nothing.
+     */
+    public function test_a_repeated_commit_does_not_delete_the_committed_revision(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Ganda', 'ganda');
+        $service = app(SiteDeploymentService::class);
+
+        $deployment = $service->createProcessingDeployment(
+            project: $project,
+            actor: $owner,
+            source: 'upload',
+            originalName: 'site.zip',
+            expectedVersion: null,
+            note: null,
+            reservedSize: 4096,
+        );
+
+        $service->prepareReservedDeployment(
+            $deployment,
+            $this->zipUpload(['index.html' => '<h1>Satu</h1>']),
+        );
+
+        $directory = $service->directory($project, $deployment->refresh());
+        $this->assertSame(Deployment::STATUS_READY, $deployment->status);
+        $this->assertFileExists($directory.'/index.html');
+
+        $deployment->forceFill([
+            'status' => Deployment::STATUS_PROCESSING,
+            'heartbeat_at' => now(),
+        ])->save();
+
+        try {
+            $service->prepareReservedDeployment(
+                $deployment->refresh(),
+                $this->zipUpload(['index.html' => '<h1>Dua</h1>']),
+            );
+            $this->fail('A second commit of a ready revision must be refused.');
+        } catch (ValidationException) {
+            // expected
+        }
+
+        $this->assertFileExists($directory.'/index.html');
+        $this->assertSame('<h1>Satu</h1>', File::get($directory.'/index.html'));
+        $this->assertSame(1, $deployment->refresh()->files()->count());
+    }
+
+    /**
+     * `base_version = 0` is a real version, not an absent one.
+     */
+    public function test_unpublish_accepts_the_initial_base_version(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Nol', 'nol');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Nol</h1>'));
+        $this->publish($project, $owner);
+        $this->assertTrue($project->refresh()->isPublished());
+
+        $this->actingAs($owner)
+            ->post(route('deployments.unpublish', $project), ['base_version' => 0])
+            ->assertSessionHasErrors('base_version');
+
+        $this->assertTrue($project->refresh()->isPublished());
+
+        $this->actingAs($owner)
+            ->post(route('deployments.unpublish', $project), ['base_version' => $project->lock_version])
+            ->assertSessionHasNoErrors();
+
+        $this->assertFalse($project->refresh()->isPublished());
     }
 }
