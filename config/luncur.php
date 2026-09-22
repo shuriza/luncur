@@ -1,0 +1,43 @@
+<?php
+
+return [
+    'content_url' => env('LUNCUR_CONTENT_URL'),
+    'preview_ttl' => 900,
+    'account_storage_bytes' => (int) env('LUNCUR_ACCOUNT_STORAGE_BYTES', 1073741824),
+    'trash_days' => (int) env('LUNCUR_TRASH_DAYS', 7),
+    'operation_timeout' => 300,
+    'default_configuration' => ['routing' => 'static', 'not_found' => null],
+    'supported_uploads' => ['html', 'htm', 'zip'],
+    'operator_emails' => array_values(array_filter(array_map('trim', explode(',', (string) env('LUNCUR_OPERATOR_EMAILS', ''))))),
+
+    /*
+    | Require a verified email address before a user can manage projects.
+    |
+    | Enabled by default in production. It stays off locally because the local
+    | mailer writes to the log, so a verification link cannot actually be
+    | delivered — enforcing it there would lock every account out.
+    */
+    'require_email_verification' => filter_var(
+        env('LUNCUR_REQUIRE_EMAIL_VERIFICATION', env('APP_ENV', 'production') === 'production'),
+        FILTER_VALIDATE_BOOL,
+    ),
+
+    /*
+    | Separate origin for published content. When empty, content is served from
+    | the application origin. Setting this is an operational decision that also
+    | requires DNS, TLS, and a reverse proxy.
+    */
+    'content_origin' => rtrim((string) env('LUNCUR_CONTENT_URL', ''), '/'),
+
+    /*
+    | Prepare uploads on a queue worker instead of on the request thread.
+    |
+    | Off by default: a queued upload only finishes while `php artisan queue:work`
+    | is running, so enabling this without a worker would leave every revision
+    | stuck in `processing`. Turn it on once a worker is supervised.
+    */
+    'queue_deployments' => filter_var(
+        env('LUNCUR_QUEUE_DEPLOYMENTS', false),
+        FILTER_VALIDATE_BOOL,
+    ),
+];

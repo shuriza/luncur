@@ -7,34 +7,139 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
-#[Fillable(['name', 'slug', 'is_published', 'current_deployment_id'])]
+/**
+ * @property string $id
+ * @property int $user_id
+ * @property string $name
+ * @property string $slug
+ * @property string|null $working_deployment_id
+ * @property string|null $published_release_id
+ * @property int $lock_version
+ * @property array{routing: string, not_found: string|null}|null $configuration
+ * @property Carbon|null $suspended_at
+ * @property string|null $suspension_reason
+ * @property Carbon|null $deleted_at
+ */
+#[Fillable(['name', 'slug', 'working_deployment_id', 'published_release_id', 'configuration'])]
 class Project extends Model
 {
-    use HasUlids;
+    use HasUlids, SoftDeletes;
 
+    /** @return array{configuration: 'array', suspended_at: 'datetime'} */
     protected function casts(): array
     {
-        return ['is_published' => 'boolean'];
+        return [
+            'configuration' => 'array',
+            'suspended_at' => 'datetime',
+        ];
     }
 
     public function getRouteKeyName(): string
     {
-        return 'slug';
+        return 'id';
     }
 
+    /** @return BelongsTo<User, $this> */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
     }
 
+    /** @return HasMany<Deployment, $this> */
     public function deployments(): HasMany
     {
         return $this->hasMany(Deployment::class);
     }
 
-    public function currentDeployment(): BelongsTo
+    /** @return HasMany<Release, $this> */
+    public function releases(): HasMany
     {
-        return $this->belongsTo(Deployment::class, 'current_deployment_id');
+        return $this->hasMany(Release::class);
+    }
+
+    /** @return HasMany<ProjectSlug, $this> */
+    public function slugs(): HasMany
+    {
+        return $this->hasMany(ProjectSlug::class);
+    }
+
+    /** @return HasMany<PreviewShare, $this> */
+    public function previewShares(): HasMany
+    {
+        return $this->hasMany(PreviewShare::class);
+    }
+
+    /** @return HasMany<CustomDomain, $this> */
+    public function customDomains(): HasMany
+    {
+        return $this->hasMany(CustomDomain::class);
+    }
+
+    /** @return BelongsTo<Deployment, $this> */
+    public function workingDeployment(): BelongsTo
+    {
+        return $this->belongsTo(Deployment::class, 'working_deployment_id');
+    }
+
+    /** @return BelongsTo<Release, $this> */
+    public function publishedRelease(): BelongsTo
+    {
+        return $this->belongsTo(Release::class, 'published_release_id');
+    }
+
+    public function isPublished(): bool
+    {
+        return $this->published_release_id !== null && ! $this->isSuspended();
+    }
+
+    public function isSuspended(): bool
+    {
+        return $this->suspended_at !== null;
+    }
+
+    public function isPubliclyServable(): bool
+    {
+        return $this->isPublished() && ! $this->trashed();
+    }
+
+    /** @return array{routing: string, not_found: string|null} */
+    public function servingConfiguration(): array
+    {
+        $configuration = $this->configuration ?? [];
+        /** @var mixed $routing */
+        $routing = $configuration['routing'] ?? 'static';
+        /** @var mixed $notFound */
+        $notFound = $configuration['not_found'] ?? null;
+
+        return [
+            'routing' => $routing === 'spa' ? 'spa' : 'static',
+            'not_found' => is_string($notFound) && $notFound !== '' ? $notFound : null,
+        ];
+    }
+
+    /**
+     * Public address of the working copy. Falls back to the primary slug.
+     */
+    /**
+     * The address a visitor should use.
+     *
+     * When a separate content origin is configured, this points there: that is
+     * the whole reason to configure one — the application origin should not be
+     * the address printed on a business card.
+     */
+    public function publicUrl(): string
+    {
+        $origin = (string) config('luncur.content_origin', '');
+        $base = $origin !== '' ? $origin : url('/');
+
+        return rtrim($base, '/').'/s/'.$this->slug.'/';
+    }
+
+    public function isOwnedBy(User $user): bool
+    {
+        return $this->user_id === $user->id;
     }
 }
