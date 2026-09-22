@@ -34,7 +34,12 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::delete('operator/projects/{project}', [OperatorController::class, 'purgeProject'])
         ->name('operator.purge');
 
-    Route::post('backups/import', [ProjectBackupController::class, 'import'])->name('backups.import');
+    // Importing a backup creates a project, so it carries the same limiter as
+    // project creation; otherwise the ceiling is trivially bypassed by
+    // importing archives instead of using the create form.
+    Route::post('backups/import', [ProjectBackupController::class, 'import'])
+        ->middleware('throttle:project-creation')
+        ->name('backups.import');
 
     Route::post('projects', [ProjectController::class, 'store'])
         ->middleware('throttle:project-creation')
@@ -42,7 +47,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('projects/{project}', [ProjectController::class, 'show'])->name('projects.show');
     Route::patch('projects/{project}', [ProjectController::class, 'update'])->name('projects.update');
     Route::delete('projects/{project}', [ProjectController::class, 'destroy'])->name('projects.destroy');
-    Route::post('projects/{project}/duplicate', [ProjectController::class, 'duplicate'])->name('projects.duplicate');
+    Route::post('projects/{project}/duplicate', [ProjectController::class, 'duplicate'])
+        ->middleware('throttle:project-creation')
+        ->name('projects.duplicate');
 
     Route::post('projects/{project}/deployments', [DeploymentController::class, 'store'])
         ->middleware('throttle:deployments')

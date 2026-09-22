@@ -97,7 +97,12 @@ class DeploymentController extends Controller
     {
         Gate::authorize('publish', $project);
 
-        $this->releases->unpublish($project, $request->user(), $request->integer('base_version') ?: null);
+        // `?: null` swallowed a legitimate 0, so a client that had only ever
+        // seen the initial version could not express that, and its unpublish
+        // silently skipped the staleness check.
+        $version = $request->has('base_version') ? $request->integer('base_version') : null;
+
+        $this->releases->unpublish($project, $request->user(), $version);
 
         return back()->with('success', 'Website dinonaktifkan dari publik.');
     }
@@ -111,7 +116,7 @@ class DeploymentController extends Controller
 
         $validated = $request->validate([
             'base_version' => ['nullable', 'integer', 'min:0'],
-            'paths' => ['nullable', 'array'],
+            'paths' => ['nullable', 'array', 'max:2000'],
             'paths.*' => ['string', 'max:512'],
         ]);
 
