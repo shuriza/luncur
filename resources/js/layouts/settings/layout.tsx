@@ -8,6 +8,8 @@ import { cn, toUrl } from '@/lib/utils';
 import { edit as editAppearance } from '@/routes/appearance';
 import { edit } from '@/routes/profile';
 import { edit as editSecurity } from '@/routes/security';
+import { edit as editSessions } from '@/routes/sessions';
+import { index as indexTokens } from '@/routes/tokens';
 import type { NavItem } from '@/types';
 
 const sidebarNavItems: NavItem[] = [
@@ -19,6 +21,16 @@ const sidebarNavItems: NavItem[] = [
     {
         title: 'Security',
         href: editSecurity(),
+        icon: null,
+    },
+    {
+        title: 'Sesi aktif',
+        href: editSessions(),
+        icon: null,
+    },
+    {
+        title: 'Token API',
+        href: indexTokens(),
         icon: null,
     },
     {

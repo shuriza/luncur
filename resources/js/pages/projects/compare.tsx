@@ -3,7 +3,9 @@ import {
     ArrowLeft,
     ArrowLeftRight,
     Download,
+    FileDiff,
     GitCompareArrows,
+    RotateCcw,
 } from 'lucide-react';
 import { useState } from 'react';
 
@@ -15,7 +17,7 @@ type Deployment = {
     isCurrent: boolean;
 };
 type Props = {
-    project: { name: string; slug: string };
+    project: { id: string; name: string; slug: string };
     deployments: Deployment[];
     baseId: string;
     targetId: string;
@@ -26,6 +28,8 @@ type Props = {
         beforeSize: number | null;
         afterSize: number | null;
     }[];
+    lockVersion: number;
+    isWorkingTarget: boolean;
 };
 
 const statuses = {
@@ -63,12 +67,55 @@ export default function DeploymentCompare({
     targetId,
     summary,
     changes,
+    lockVersion,
+    isWorkingTarget,
 }: Props) {
     const [processing, setProcessing] = useState(false);
+    const [selected, setSelected] = useState<string[]>([]);
+    const [restoreError, setRestoreError] = useState<string | null>(null);
+
+    function toggle(path: string) {
+        setSelected((current) =>
+            current.includes(path)
+                ? current.filter((value) => value !== path)
+                : [...current, path],
+        );
+    }
+
+    /**
+     * Restore the checked files from the target revision into the working copy.
+     *
+     * Only the chosen paths are taken, so restoring one file never discards the
+     * rest of the current work. The revision this page was rendered from is sent
+     * along, so a stale tab cannot overwrite newer work.
+     */
+    function restoreSelected() {
+        if (selected.length === 0) return;
+
+        router.post(
+            `/projects/${project.id}/deployments/${targetId}/restore`,
+            { paths: selected, base_version: lockVersion },
+            {
+                preserveScroll: true,
+                onStart: () => {
+                    setProcessing(true);
+                    setRestoreError(null);
+                },
+                onError: (errors) =>
+                    setRestoreError(
+                        errors.paths ??
+                            errors.base_version ??
+                            'Pemulihan ditolak.',
+                    ),
+                onSuccess: () => setSelected([]),
+                onFinish: () => setProcessing(false),
+            },
+        );
+    }
 
     function compare(base: string, target: string) {
         router.get(
-            `/projects/${project.slug}/deployments/${target}/compare`,
+            `/projects/${project.id}/deployments/${target}/compare`,
             { base },
             {
                 preserveScroll: true,
@@ -86,7 +133,7 @@ export default function DeploymentCompare({
                 aria-busy={processing}
             >
                 <Link
-                    href={`/projects/${project.slug}`}
+                    href={`/projects/${project.id}`}
                     className="text-muted-foreground inline-flex w-fit items-center gap-2 text-xs font-semibold hover:text-blue-600"
                 >
                     <ArrowLeft className="size-4" /> Kembali ke proyek
@@ -210,7 +257,7 @@ export default function DeploymentCompare({
                             File yang berubah
                         </h2>
                         <a
-                            href={`/projects/${project.slug}/deployments/${targetId}/download`}
+                            href={`/projects/${project.id}/deployments/${targetId}/download`}
                             download
                             className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
                         >
@@ -251,16 +298,72 @@ export default function DeploymentCompare({
                                                 : `${numbers.format(change.afterSize)} B`}
                                         </p>
                                     </div>
-                                    <span
-                                        className={`w-fit shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${statuses[change.status].color}`}
-                                    >
-                                        {statuses[change.status].label}
-                                    </span>
+                                    <div className="flex shrink-0 items-center gap-2">
+                                        {change.status !== 'removed' && (
+                                            <label className="inline-flex items-center gap-1.5 text-[10px] font-semibold">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={selected.includes(
+                                                        change.path,
+                                                    )}
+                                                    onChange={() =>
+                                                        toggle(change.path)
+                                                    }
+                                                    aria-label={`Pilih ${change.path} untuk dipulihkan`}
+                                                />
+                                                Pulihkan
+                                            </label>
+                                        )}
+                                        {change.status === 'modified' && (
+                                            <Link
+                                                href={`/projects/${project.id}/deployments/${targetId}/diff?base=${baseId}&path=${encodeURIComponent(change.path)}`}
+                                                className="hover:bg-muted inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10px] font-semibold"
+                                            >
+                                                <FileDiff className="size-3" />{' '}
+                                                Diff teks
+                                            </Link>
+                                        )}
+                                        <span
+                                            className={`w-fit shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${statuses[change.status].color}`}
+                                        >
+                                            {statuses[change.status].label}
+                                        </span>
+                                    </div>
                                 </li>
                             ))}
                         </ul>
                     )}
+
+                    {changes.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-3 border-t px-5 py-4">
+                            <button
+                                type="button"
+                                disabled={processing || selected.length === 0}
+                                onClick={restoreSelected}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50"
+                            >
+                                <RotateCcw className="size-3.5" />
+                                Pulihkan {selected.length} file ke ruang kerja
+                            </button>
+                            <span className="text-muted-foreground text-[11px]">
+                                Hanya file yang dicentang yang disalin. Revisi
+                                lain tidak berubah.
+                            </span>
+                            {restoreError !== null && (
+                                <span className="text-[11px] text-red-600">
+                                    {restoreError}
+                                </span>
+                            )}
+                        </div>
+                    )}
                 </section>
+
+                {isWorkingTarget && (
+                    <p className="text-muted-foreground text-[11px]">
+                        Revisi tujuan sudah menjadi ruang kerja, jadi
+                        memulihkannya hanya menyalin ulang isi yang sama.
+                    </p>
+                )}
             </div>
         </>
     );

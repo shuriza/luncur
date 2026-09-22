@@ -1,47 +1,57 @@
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import {
     ArrowLeft,
-    Check,
-    Clock3,
-    Code2,
     Copy,
     Download,
     ExternalLink,
-    File,
-    FileArchive,
     Files,
     Globe2,
-    GitCompareArrows,
     History,
-    Image,
     Monitor,
-    RefreshCcw,
     Rocket,
-    Save,
     Settings,
-    Trash2,
     UploadCloud,
 } from 'lucide-react';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import EditorPanel from '@/components/editor-panel';
+import FileExplorer, { type ExplorerFile } from '@/components/file-explorer';
+import ProjectAccessPanel, {
+    type Domain,
+    type Share,
+} from '@/components/project-access-panel';
+import RevisionHistory, { type Revision } from '@/components/revision-history';
+import SitePreview from '@/components/site-preview';
+import SiteReadiness, { type Readiness } from '@/components/site-readiness';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
 
 type Project = {
     id: string;
     name: string;
     slug: string;
+    lockVersion: number;
     isPublished: boolean;
+    isSuspended: boolean;
+    suspensionReason: string | null;
     publicUrl: string;
     previewUrl: string;
-    currentDeploymentId: string;
+    workingDeploymentId: string | null;
+    publishedRelease: {
+        id: string;
+        deploymentId: string;
+        action: string;
+        note: string | null;
+        configuration: { routing: string; not_found: string | null };
+        publishedAt: string | null;
+    } | null;
+    configuration: { routing: string; not_found: string | null };
     updatedAt: string | null;
-};
-
-type SiteFile = {
-    id: number;
-    path: string;
-    mimeType: string;
-    size: number;
-    editable: boolean;
 };
 
 type SelectedFile = {
@@ -51,109 +61,311 @@ type SelectedFile = {
     editable: boolean;
 } | null;
 
-type Deployment = {
-    id: string;
-    source: string;
-    originalName: string | null;
-    fileCount: number;
-    totalSize: number;
-    publishedAt: string;
+type Paginated<T> = {
+    data: T[];
+    current_page: number;
+    last_page: number;
+    total: number;
+    prev_page_url: string | null;
+    next_page_url: string | null;
+};
+
+type ActivityEvent = {
+    id: number;
+    action: string;
+    details: Record<string, unknown>;
     actor: string | null;
-    isCurrent: boolean;
+    createdAt: string | null;
 };
 
 type Props = {
     project: Project;
-    files: SiteFile[];
+    files: ExplorerFile[];
     selectedFile: SelectedFile;
-    deployments: Deployment[];
+    deployments: Paginated<Revision>;
+    activity: ActivityEvent[];
+    shares: Share[];
+    domains: Domain[];
+    readiness: Readiness | null;
 };
 
-type Tab = 'preview' | 'files' | 'history' | 'settings';
+type Tab = 'preview' | 'files' | 'history' | 'access' | 'settings';
 
-function formatBytes(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function fileIcon(file: SiteFile) {
-    if (file.mimeType.startsWith('image/')) return Image;
-    if (file.editable) return Code2;
-    return File;
-}
+const activityLabel: Record<string, string> = {
+    project_created: 'Proyek dibuat',
+    slug_changed: 'Alamat diubah',
+    publish: 'Dipublikasikan',
+    unpublish: 'Dinonaktifkan',
+    reconfigure: 'Pengaturan rilis diubah',
+    restore_snapshot: 'Snapshot dipulihkan',
+    restore_files: 'File dipulihkan',
+    trashed: 'Dipindahkan ke sampah',
+    share_created: 'Link pratinjau dibuat',
+    share_revoked: 'Link pratinjau dicabut',
+    domain_added: 'Domain ditambahkan',
+    domain_verified: 'Domain diverifikasi',
+    domain_removed: 'Domain dilepas',
+    api_token_created: 'Token API dibuat',
+    suspend: 'Ditangguhkan operator',
+    resume: 'Penangguhan dibuka',
+};
 
 export default function ProjectShow({
     project,
     files,
     selectedFile,
     deployments,
+    activity,
+    shares,
+    domains,
+    readiness,
 }: Props) {
-    const { flash } = usePage().props;
+    const { flash, auth } = usePage().props;
     const [tab, setTab] = useState<Tab>('preview');
+    const [fileAction, setFileAction] = useState<
+        'create' | 'rename' | 'delete' | null
+    >(null);
+    const [actionFile, setActionFile] = useState<ExplorerFile | null>(null);
+    const [batchAction, setBatchAction] = useState<{
+        kind: 'move' | 'delete';
+        files: ExplorerFile[];
+    } | null>(null);
+    const [targetDirectory, setTargetDirectory] = useState('');
     const revisionInput = useRef<HTMLInputElement>(null);
-    const editor = useForm({ content: selectedFile?.content ?? '' });
+    const assetInput = useRef<HTMLInputElement>(null);
+
+    const operation = useForm({
+        path: '',
+        content: '',
+        base_version: project.lockVersion,
+    });
+    const batch = useForm({ path: '', base_version: project.lockVersion });
+    const editorSave = useForm<{
+        files: Array<{ path: string; content: string }>;
+        base_version: number;
+    }>({ files: [], base_version: project.lockVersion });
     const revision = useForm<{ upload: File | null }>({ upload: null });
+    const publish = useForm<{ base_version: number; note: string }>({
+        base_version: project.lockVersion,
+        note: '',
+    });
     const settings = useForm({
         name: project.name,
         slug: project.slug,
-        is_published: project.isPublished,
+        base_version: project.lockVersion,
     });
-
-    useEffect(() => {
-        const content = selectedFile?.content ?? '';
-        editor.setData('content', content);
-        editor.setDefaults('content', content);
-        editor.clearErrors();
-    }, [selectedFile?.id, selectedFile?.content, project.currentDeploymentId]);
+    const access = useForm({
+        deployment_id: '',
+        label: '',
+        ttl_days: 7,
+        host: '',
+        records: [] as string[],
+    });
+    const configure = useForm({
+        routing: project.configuration.routing,
+        not_found: project.configuration.not_found ?? '',
+        base_version: project.lockVersion,
+    });
 
     useEffect(() => {
         if (flash.success) toast.success(flash.success);
     }, [flash.success]);
 
-    function saveFile(event: FormEvent) {
+    useEffect(() => {
+        if (flash.shareUrl) {
+            void navigator.clipboard
+                .writeText(flash.shareUrl)
+                .then(() => toast.success('Link disalin ke papan klip.'))
+                .catch(() => undefined);
+        }
+    }, [flash.shareUrl]);
+
+    function selectFile(file: ExplorerFile) {
+        setTab('files');
+        router.get(
+            `/projects/${project.id}`,
+            { file: file.id },
+            { preserveScroll: true, preserveState: true },
+        );
+    }
+
+    function openFileAction(
+        action: 'create' | 'rename' | 'delete',
+        file: ExplorerFile | null,
+        directory = '',
+    ) {
+        operation.clearErrors();
+        operation.setData({
+            path:
+                action === 'create'
+                    ? directory === ''
+                        ? ''
+                        : `${directory}/`
+                    : (file?.path ?? ''),
+            content: '',
+            base_version: project.lockVersion,
+        });
+        setActionFile(file);
+        setFileAction(action);
+    }
+
+    function submitFileAction(event: FormEvent) {
         event.preventDefault();
-        if (!selectedFile) return;
-        editor.put(`/projects/${project.slug}/files/${selectedFile.id}`, {
+        const options = {
             preserveScroll: true,
+            preserveState: true,
+            onSuccess: () => {
+                setFileAction(null);
+                setActionFile(null);
+                setTab('files');
+            },
+        };
+        const url = `/projects/${project.id}/files`;
+
+        if (fileAction === 'create') operation.post(url, options);
+        else if (fileAction === 'rename' && actionFile)
+            operation.patch(`${url}/${actionFile.id}`, options);
+        else if (fileAction === 'delete' && actionFile)
+            operation.delete(`${url}/${actionFile.id}`, options);
+    }
+
+    function submitBatch(event: FormEvent) {
+        event.preventDefault();
+        if (batchAction === null) return;
+
+        const operations =
+            batchAction.kind === 'delete'
+                ? batchAction.files.map((file) => ({
+                      type: 'delete' as const,
+                      path: file.path,
+                  }))
+                : batchAction.files.map((file) => ({
+                      type: 'rename' as const,
+                      path: file.path,
+                      target: `${batch.data.path.replace(/\/+$/, '')}/${file.path.split('/').pop()}`,
+                  }));
+
+        router.post(
+            `/projects/${project.id}/files/batch`,
+            { base_version: project.lockVersion, operations },
+            {
+                preserveScroll: true,
+                preserveState: true,
+                onSuccess: () => setBatchAction(null),
+            },
+        );
+    }
+
+    function saveEditorChanges(changes: Record<string, string>) {
+        editorSave.transform(() => ({
+            base_version: project.lockVersion,
+            files: Object.entries(changes).map(([path, content]) => ({
+                path,
+                content,
+            })),
+        }));
+        editorSave.post(`/projects/${project.id}/files/batch-update`, {
+            preserveScroll: true,
+            onSuccess: () => toast.success('Revisi kerja disimpan.'),
         });
     }
 
     function uploadRevision(event: FormEvent) {
         event.preventDefault();
-        revision.post(`/projects/${project.slug}/deployments`, {
+        revision.transform((data) => ({
+            ...data,
+            base_version: project.lockVersion,
+        }));
+        revision.post(`/projects/${project.id}/deployments`, {
             forceFormData: true,
             preserveScroll: true,
             onSuccess: () => revision.reset(),
         });
     }
 
-    function saveSettings(event: FormEvent) {
+    function uploadAssets(event: FormEvent) {
         event.preventDefault();
-        settings.patch(`/projects/${project.slug}`, { preserveScroll: true });
+        const input = assetInput.current;
+        if (!input?.files?.length) return;
+
+        const selected = Array.from(input.files);
+        const payload = new FormData();
+        payload.append('base_version', String(project.lockVersion));
+        payload.append('directory', targetDirectory);
+        selected.forEach((file) => payload.append('assets[]', file));
+
+        router.post(`/projects/${project.id}/files/assets`, payload, {
+            forceFormData: true,
+            preserveScroll: true,
+            onSuccess: () => {
+                input.value = '';
+                toast.success('Aset disimpan sebagai revisi kerja baru.');
+            },
+        });
     }
 
-    function selectFile(file: SiteFile) {
-        setTab('files');
-        router.get(
-            `/projects/${project.slug}`,
-            { file: file.id },
-            { preserveScroll: true, preserveState: true },
+    function publishRevision(revisionToPublish: Revision, note = '') {
+        publish.transform(() => ({
+            base_version: project.lockVersion,
+            note,
+        }));
+        publish.post(
+            `/projects/${project.id}/deployments/${revisionToPublish.id}/publish`,
+            { preserveScroll: true },
         );
     }
 
+    function restoreRevision(revisionToRestore: Revision) {
+        router.post(
+            `/projects/${project.id}/deployments/${revisionToRestore.id}/restore`,
+            { base_version: project.lockVersion },
+            { preserveScroll: true },
+        );
+    }
+
+    function unpublish() {
+        if (
+            !window.confirm(
+                'Nonaktifkan website dari publik? File dan riwayat tetap tersimpan.',
+            )
+        )
+            return;
+
+        router.post(
+            `/projects/${project.id}/unpublish`,
+            { base_version: project.lockVersion },
+            { preserveScroll: true },
+        );
+    }
+
+    function saveSettings(event: FormEvent) {
+        event.preventDefault();
+        settings.patch(`/projects/${project.id}`, { preserveScroll: true });
+    }
+
+    function saveConfiguration(event: FormEvent) {
+        event.preventDefault();
+        configure.post(`/projects/${project.id}/configuration`, {
+            preserveScroll: true,
+        });
+    }
+
     async function copyUrl() {
-        await navigator.clipboard.writeText(project.publicUrl);
-        toast.success('URL publik disalin.');
+        try {
+            await navigator.clipboard.writeText(project.publicUrl);
+            toast.success('URL publik disalin.');
+        } catch {
+            toast.error('Peramban menolak akses papan klip.');
+        }
     }
 
     function destroyProject() {
         if (
             window.confirm(
-                `Hapus “${project.name}” beserta semua deployment? Tindakan ini tidak dapat dibatalkan.`,
+                `Pindahkan “${project.name}” ke sampah? Website langsung tidak dilayani publik.`,
             )
         ) {
-            router.delete(`/projects/${project.slug}`);
+            router.delete(`/projects/${project.id}`);
         }
     }
 
@@ -161,56 +373,239 @@ export default function ProjectShow({
         { id: 'preview', label: 'Preview', icon: Monitor },
         { id: 'files', label: 'File & editor', icon: Files },
         { id: 'history', label: 'Riwayat', icon: History },
+        { id: 'access', label: 'Bagikan', icon: Globe2 },
         { id: 'settings', label: 'Pengaturan', icon: Settings },
     ];
+
+    const revisionOptions = deployments.data
+        .filter((item) => item.status === 'ready')
+        .map((item) => ({
+            id: item.id,
+            label: `${new Date(item.publishedAt).toLocaleString('id-ID')} · ${item.source}${
+                item.isWorking ? ' · ruang kerja' : ''
+            }`,
+        }));
 
     return (
         <>
             <Head title={project.name} />
-            <div className="mx-auto flex w-full max-w-[1500px] flex-1 flex-col px-4 py-5 sm:px-6 lg:px-8 lg:py-8">
-                <div className="mb-5 flex flex-col justify-between gap-4 xl:flex-row xl:items-center">
-                    <div className="flex min-w-0 items-start gap-3">
+            <Dialog
+                open={fileAction !== null}
+                onOpenChange={(open) => {
+                    if (!open && !operation.processing) setFileAction(null);
+                }}
+            >
+                <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl">
+                    <DialogHeader>
+                        <DialogTitle>
+                            {fileAction === 'create'
+                                ? 'Tambah file teks'
+                                : fileAction === 'rename'
+                                  ? 'Ubah nama atau pindahkan file'
+                                  : 'Hapus file'}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {fileAction === 'delete'
+                                ? 'File dihapus dari revisi kerja baru. Rilis publik tidak berubah sampai Anda mempublikasikan.'
+                                : 'Operasi membuat revisi kerja baru. Gunakan / untuk folder. Referensi di dalam HTML/CSS tidak diperbarui otomatis.'}
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={submitFileAction} className="space-y-4">
+                        {fileAction === 'delete' ? (
+                            <p className="font-mono text-sm break-all">
+                                {actionFile?.path}
+                            </p>
+                        ) : (
+                            <div>
+                                <label
+                                    htmlFor="operation-path"
+                                    className="mb-2 block text-sm font-semibold"
+                                >
+                                    Path file
+                                </label>
+                                <input
+                                    id="operation-path"
+                                    required
+                                    maxLength={512}
+                                    value={operation.data.path}
+                                    onChange={(event) =>
+                                        operation.setData(
+                                            'path',
+                                            event.target.value,
+                                        )
+                                    }
+                                    className="w-full rounded-lg border px-3 py-2 font-mono text-sm"
+                                />
+                                {operation.errors.path && (
+                                    <p className="mt-1 text-xs text-red-600">
+                                        {operation.errors.path}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                        {fileAction === 'create' && (
+                            <div>
+                                <label
+                                    htmlFor="operation-content"
+                                    className="mb-2 block text-sm font-semibold"
+                                >
+                                    Isi awal
+                                </label>
+                                <textarea
+                                    id="operation-content"
+                                    rows={6}
+                                    value={operation.data.content}
+                                    onChange={(event) =>
+                                        operation.setData(
+                                            'content',
+                                            event.target.value,
+                                        )
+                                    }
+                                    className="w-full rounded-lg border px-3 py-2 font-mono text-xs"
+                                />
+                                {operation.errors.content && (
+                                    <p className="mt-1 text-xs text-red-600">
+                                        {operation.errors.content}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                        {operation.errors.base_version && (
+                            <p className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                                {operation.errors.base_version}
+                            </p>
+                        )}
+                        <div className="flex justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setFileAction(null)}
+                                className="hover:bg-muted rounded-lg border px-4 py-2 text-sm font-semibold"
+                            >
+                                Batal
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={operation.processing}
+                                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+                            >
+                                {operation.processing ? 'Memproses…' : 'Simpan'}
+                            </button>
+                        </div>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog
+                open={batchAction !== null}
+                onOpenChange={(open) => {
+                    if (!open) setBatchAction(null);
+                }}
+            >
+                <DialogContent className="max-w-lg rounded-2xl">
+                    <DialogHeader>
+                        <DialogTitle>
+                            {batchAction?.kind === 'delete'
+                                ? `Hapus ${batchAction.files.length} file`
+                                : `Pindahkan ${batchAction?.files.length ?? 0} file`}
+                        </DialogTitle>
+                        <DialogDescription>
+                            Seluruh perubahan diterapkan sebagai satu revisi
+                            kerja. Jika satu path ditolak, tidak ada yang
+                            berubah.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={submitBatch} className="space-y-4">
+                        {batchAction?.kind === 'move' && (
+                            <div>
+                                <label
+                                    htmlFor="batch-directory"
+                                    className="mb-2 block text-sm font-semibold"
+                                >
+                                    Folder tujuan
+                                </label>
+                                <input
+                                    id="batch-directory"
+                                    required
+                                    value={batch.data.path}
+                                    onChange={(event) =>
+                                        batch.setData(
+                                            'path',
+                                            event.target.value,
+                                        )
+                                    }
+                                    placeholder="assets/gambar"
+                                    className="w-full rounded-lg border px-3 py-2 font-mono text-sm"
+                                />
+                            </div>
+                        )}
+                        <ul className="text-muted-foreground max-h-40 space-y-0.5 overflow-y-auto font-mono text-[11px]">
+                            {batchAction?.files.map((file) => (
+                                <li key={file.id} className="truncate">
+                                    {file.path}
+                                </li>
+                            ))}
+                        </ul>
+                        <div className="flex justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setBatchAction(null)}
+                                className="hover:bg-muted rounded-lg border px-4 py-2 text-sm font-semibold"
+                            >
+                                Batal
+                            </button>
+                            <button
+                                type="submit"
+                                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white"
+                            >
+                                Terapkan
+                            </button>
+                        </div>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            <div className="mx-auto flex w-full max-w-[1500px] flex-1 flex-col gap-5 px-4 py-5 sm:px-6 lg:px-8 lg:py-8">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="min-w-0">
                         <Link
                             href="/dashboard"
-                            aria-label="Kembali ke proyek"
-                            className="text-muted-foreground dark:bg-card mt-1 rounded-xl border bg-white p-2 shadow-sm hover:bg-blue-50 hover:text-blue-600"
+                            className="text-muted-foreground inline-flex items-center gap-1.5 text-xs font-semibold"
                         >
-                            <ArrowLeft className="size-4" />
+                            <ArrowLeft className="size-3.5" /> Kembali ke proyek
                         </Link>
-                        <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                                <h1 className="font-display truncate text-2xl font-extrabold sm:text-3xl">
-                                    {project.name}
-                                </h1>
-                                <span
-                                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold ${project.isPublished ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800'}`}
-                                >
-                                    <i
-                                        className={`size-1.5 rounded-full ${project.isPublished ? 'bg-emerald-500' : 'bg-slate-400'}`}
-                                    />
-                                    {project.isPublished ? 'AKTIF' : 'DRAF'}
-                                </span>
-                            </div>
-                            <p className="text-muted-foreground mt-1 truncate text-sm">
-                                /s/{project.slug}
-                            </p>
+                        <h1 className="font-display mt-2 truncate text-2xl font-bold sm:text-3xl">
+                            {project.name}
+                        </h1>
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                            <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold ${project.isPublished ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}
+                            >
+                                <i
+                                    className={`size-1.5 rounded-full ${project.isPublished ? 'bg-emerald-500' : 'bg-slate-400'}`}
+                                />
+                                {project.isPublished
+                                    ? 'PUBLIK'
+                                    : project.isSuspended
+                                      ? 'DITANGGUHKAN'
+                                      : 'DRAF'}
+                            </span>
+                            <span className="text-muted-foreground">
+                                Revisi v{project.lockVersion}
+                            </span>
                         </div>
                     </div>
+
                     <div className="flex flex-wrap gap-2">
-                        {project.currentDeploymentId && (
-                            <a
-                                href={`/projects/${project.slug}/deployments/${project.currentDeploymentId}/download`}
-                                download
-                                className="hover:bg-muted dark:bg-card inline-flex items-center gap-2 rounded-xl border bg-white px-3.5 py-2.5 text-xs font-semibold shadow-sm"
-                            >
-                                <Download className="size-3.5" /> Unduh ZIP
-                                aktif
-                            </a>
-                        )}
+                        <a
+                            href={`/projects/${project.id}/deployments/${project.workingDeploymentId}/download`}
+                            className="hover:bg-muted inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold"
+                        >
+                            <Download className="size-3.5" /> Unduh ZIP
+                        </a>
                         <button
                             type="button"
-                            onClick={copyUrl}
-                            className="hover:bg-muted dark:bg-card inline-flex items-center gap-2 rounded-xl border bg-white px-3.5 py-2.5 text-xs font-semibold shadow-sm"
+                            onClick={() => void copyUrl()}
+                            className="hover:bg-muted inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold"
                         >
                             <Copy className="size-3.5" /> Salin URL
                         </button>
@@ -218,506 +613,547 @@ export default function ProjectShow({
                             href={project.publicUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700"
+                            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold"
                         >
-                            Buka website <ExternalLink className="size-3.5" />
+                            <ExternalLink className="size-3.5" /> Buka website
                         </a>
                     </div>
                 </div>
 
-                <div className="dark:bg-card/80 mb-5 flex gap-1 overflow-x-auto rounded-2xl border bg-white/80 p-1.5 shadow-sm">
+                {project.isSuspended && (
+                    <p className="rounded-xl border border-red-300 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                        Website ditangguhkan operator
+                        {project.suspensionReason
+                            ? `: ${project.suspensionReason}`
+                            : '.'}{' '}
+                        Konten tidak dilayani untuk publik.
+                    </p>
+                )}
+
+                <div className="dark:bg-card/80 flex gap-1 overflow-x-auto rounded-2xl border bg-white/80 p-1.5 shadow-sm">
                     {tabs.map(({ id, label, icon: Icon }) => (
                         <button
                             key={id}
                             type="button"
                             onClick={() => setTab(id)}
-                            className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition ${tab === id ? 'bg-blue-600 text-white shadow-sm' : 'text-muted-foreground hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950'}`}
+                            aria-pressed={tab === id}
+                            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${tab === id ? 'bg-blue-600 text-white' : 'text-muted-foreground hover:bg-blue-50 dark:hover:bg-blue-950'}`}
                         >
-                            <Icon className="size-3.5" />
-                            {label}
+                            <Icon className="size-3.5" /> {label}
                         </button>
                     ))}
                 </div>
 
                 {tab === 'preview' && (
-                    <section className="grid min-h-[650px] gap-4 xl:grid-cols-[1fr_320px]">
-                        <div className="luncur-card overflow-hidden rounded-3xl">
-                            <div className="flex items-center justify-between border-b bg-slate-50/80 px-4 py-3 dark:bg-slate-950/40">
-                                <div className="flex items-center gap-1.5">
-                                    <i className="size-2.5 rounded-full bg-blue-400" />
-                                    <i className="size-2.5 rounded-full bg-amber-300" />
-                                    <i className="size-2.5 rounded-full bg-emerald-400" />
-                                </div>
-                                <div className="text-muted-foreground dark:bg-card mx-4 flex max-w-xl min-w-0 flex-1 items-center justify-center gap-2 rounded-lg border bg-white px-3 py-1.5 text-[11px]">
-                                    <Globe2 className="size-3" />
-                                    <span className="truncate">
-                                        {project.publicUrl}
-                                    </span>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        router.reload({ only: ['project'] })
-                                    }
-                                    className="text-muted-foreground hover:bg-muted rounded-lg p-1.5"
-                                    aria-label="Muat ulang"
-                                >
-                                    <RefreshCcw className="size-3.5" />
-                                </button>
-                            </div>
-                            <iframe
-                                key={project.currentDeploymentId}
-                                title={`Preview ${project.name}`}
-                                src={project.previewUrl}
-                                className="h-[calc(100%-49px)] min-h-[600px] w-full bg-white"
-                                sandbox="allow-scripts allow-forms allow-popups"
-                            />
-                        </div>
+                    <section className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+                        <SitePreview
+                            name={project.name}
+                            publicUrl={project.publicUrl}
+                            previewUrl={project.previewUrl}
+                            deploymentId={
+                                project.workingDeploymentId ?? project.id
+                            }
+                        />
                         <aside className="space-y-4">
                             <form
                                 onSubmit={uploadRevision}
-                                className="luncur-card rounded-3xl p-5"
+                                className="luncur-card space-y-3 rounded-2xl p-4"
                             >
-                                <span className="luncur-kicker">
+                                <h2 className="flex items-center gap-2 text-sm font-bold">
+                                    <UploadCloud className="size-4 text-blue-600" />
                                     Revisi baru
-                                </span>
-                                <h2 className="font-display mt-3 text-lg font-bold">
-                                    Perbarui website
                                 </h2>
-                                <p className="text-muted-foreground mt-2 text-xs leading-5">
-                                    Unggah HTML atau ZIP. Deployment saat ini
-                                    tetap tersimpan dan bisa dipulihkan.
+                                <p className="text-muted-foreground text-xs">
+                                    Unggahan menjadi revisi kerja. Publikasi
+                                    dilakukan terpisah.
                                 </p>
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        revisionInput.current?.click()
-                                    }
-                                    className="mt-4 flex w-full flex-col items-center rounded-2xl border-2 border-dashed border-blue-200 bg-blue-50/60 p-5 text-center hover:border-blue-400 dark:border-blue-900 dark:bg-blue-950/30"
-                                >
-                                    <UploadCloud className="size-6 text-blue-600" />
-                                    <span className="mt-2 max-w-full truncate text-xs font-bold">
-                                        {revision.data.upload?.name ??
-                                            'Pilih file revisi'}
-                                    </span>
-                                </button>
                                 <input
                                     ref={revisionInput}
                                     type="file"
                                     accept=".html,.htm,.zip"
-                                    className="sr-only"
                                     onChange={(event) =>
                                         revision.setData(
                                             'upload',
                                             event.target.files?.[0] ?? null,
                                         )
                                     }
+                                    aria-label="Pilih file revisi"
+                                    className="w-full text-xs"
                                 />
                                 {revision.errors.upload && (
-                                    <p className="mt-2 text-xs text-red-600">
+                                    <p className="text-[11px] text-red-600">
                                         {revision.errors.upload}
                                     </p>
                                 )}
                                 <button
-                                    disabled={
-                                        !revision.data.upload ||
-                                        revision.processing
-                                    }
-                                    className="mt-3 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50"
+                                    type="submit"
+                                    disabled={revision.processing}
+                                    className="w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
                                 >
                                     {revision.processing
-                                        ? 'Mengunggah…'
-                                        : 'Publikasikan revisi'}
+                                        ? 'Memproses…'
+                                        : 'Unggah sebagai revisi kerja'}
                                 </button>
                             </form>
-                            <div className="luncur-card rounded-3xl p-5">
-                                <span className="luncur-kicker">Ringkasan</span>
-                                <dl className="mt-4 space-y-3 text-xs">
-                                    <div className="flex justify-between gap-3">
-                                        <dt className="text-muted-foreground">
-                                            File aktif
-                                        </dt>
-                                        <dd className="font-bold">
-                                            {files.length}
-                                        </dd>
-                                    </div>
-                                    <div className="flex justify-between gap-3">
-                                        <dt className="text-muted-foreground">
-                                            Deployment
-                                        </dt>
-                                        <dd className="font-bold">
-                                            {deployments.length}
-                                        </dd>
-                                    </div>
-                                    <div className="flex justify-between gap-3">
-                                        <dt className="text-muted-foreground">
-                                            Terakhir terbit
-                                        </dt>
-                                        <dd className="text-right font-bold">
-                                            {deployments[0]
-                                                ? new Intl.DateTimeFormat(
-                                                      'id-ID',
-                                                      {
-                                                          dateStyle: 'medium',
-                                                      },
-                                                  ).format(
-                                                      new Date(
-                                                          deployments[0]
-                                                              .publishedAt,
-                                                      ),
-                                                  )
+
+                            <div className="luncur-card space-y-3 rounded-2xl p-4">
+                                <h2 className="flex items-center gap-2 text-sm font-bold">
+                                    <Rocket className="size-4 text-blue-600" />
+                                    Publikasi
+                                </h2>
+                                {project.workingDeploymentId !==
+                                    project.publishedRelease?.deploymentId && (
+                                    <label className="block space-y-1">
+                                        <span className="text-xs font-semibold">
+                                            Catatan rilis (opsional)
+                                        </span>
+                                        <input
+                                            value={publish.data.note}
+                                            onChange={(event) =>
+                                                publish.setData(
+                                                    'note',
+                                                    event.target.value,
+                                                )
+                                            }
+                                            maxLength={500}
+                                            placeholder="Apa yang berubah di rilis ini?"
+                                            className="w-full rounded-lg border px-2 py-1.5 text-xs"
+                                        />
+                                        <span className="text-muted-foreground text-[10px]">
+                                            Tersimpan bersama rilis dan tampil
+                                            di riwayat.
+                                        </span>
+                                    </label>
+                                )}
+
+                                {project.publishedRelease ? (
+                                    <>
+                                        <p className="text-muted-foreground text-xs">
+                                            Publik sejak{' '}
+                                            {project.publishedRelease
+                                                .publishedAt
+                                                ? new Date(
+                                                      project.publishedRelease
+                                                          .publishedAt,
+                                                  ).toLocaleString('id-ID')
                                                 : '—'}
-                                        </dd>
-                                    </div>
-                                </dl>
+                                        </p>
+                                        <p className="text-muted-foreground font-mono text-[10px]">
+                                            {project.publishedRelease.deploymentId.slice(
+                                                0,
+                                                12,
+                                            )}
+                                        </p>
+                                        {project.publishedRelease.note && (
+                                            <p className="text-xs">
+                                                {project.publishedRelease.note}
+                                            </p>
+                                        )}
+                                        {project.workingDeploymentId !==
+                                            project.publishedRelease
+                                                .deploymentId && (
+                                            <button
+                                                type="button"
+                                                disabled={publish.processing}
+                                                onClick={() => {
+                                                    const working =
+                                                        deployments.data.find(
+                                                            (item) =>
+                                                                item.isWorking,
+                                                        );
+                                                    if (working)
+                                                        publishRevision(
+                                                            working,
+                                                            publish.data.note,
+                                                        );
+                                                }}
+                                                className="w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+                                            >
+                                                Publikasikan revisi kerja
+                                            </button>
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={unpublish}
+                                            className="w-full rounded-xl border px-4 py-2 text-xs font-semibold"
+                                        >
+                                            Nonaktifkan dari publik
+                                        </button>
+                                    </>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        disabled={publish.processing}
+                                        onClick={() => {
+                                            const working =
+                                                deployments.data.find(
+                                                    (item) => item.isWorking,
+                                                );
+                                            if (working)
+                                                publishRevision(
+                                                    working,
+                                                    publish.data.note,
+                                                );
+                                        }}
+                                        className="w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+                                    >
+                                        Publikasikan sekarang
+                                    </button>
+                                )}
+                                {publish.errors.base_version && (
+                                    <p className="text-[11px] text-amber-700">
+                                        {publish.errors.base_version}
+                                    </p>
+                                )}
+                            </div>
+
+                            <div className="luncur-card space-y-3 rounded-2xl p-4">
+                                <h2 className="text-sm font-bold">
+                                    Kesiapan website
+                                </h2>
+                                <SiteReadiness readiness={readiness} />
                             </div>
                         </aside>
                     </section>
                 )}
 
                 {tab === 'files' && (
-                    <section className="luncur-card grid min-h-[680px] overflow-hidden rounded-3xl lg:grid-cols-[280px_1fr]">
-                        <aside className="border-b bg-slate-50/65 p-4 lg:border-r lg:border-b-0 dark:bg-slate-950/30">
-                            <div className="mb-3 flex items-center justify-between">
-                                <h2 className="text-muted-foreground text-xs font-bold tracking-[.08em] uppercase">
-                                    File deployment
-                                </h2>
-                                <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-                                    {files.length}
-                                </span>
-                            </div>
-                            <div className="max-h-64 space-y-1 overflow-auto lg:max-h-[610px]">
-                                {files.map((file) => {
-                                    const Icon = fileIcon(file);
-                                    return (
-                                        <button
-                                            key={file.id}
-                                            type="button"
-                                            onClick={() => selectFile(file)}
-                                            className={`flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-xs transition ${selectedFile?.id === file.id ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-blue-50 dark:hover:bg-blue-950/50'}`}
-                                        >
-                                            <Icon className="size-3.5 shrink-0" />
-                                            <span className="min-w-0 flex-1 truncate">
-                                                {file.path}
-                                            </span>
-                                            <small
-                                                className={`shrink-0 text-[9px] ${selectedFile?.id === file.id ? 'text-blue-100' : 'text-muted-foreground'}`}
-                                            >
-                                                {formatBytes(file.size)}
-                                            </small>
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                        </aside>
-                        <div className="flex min-w-0 flex-col">
-                            {selectedFile ? (
-                                <>
-                                    <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
-                                        <div className="min-w-0">
-                                            <p className="truncate font-mono text-xs font-bold">
-                                                {selectedFile.path}
-                                            </p>
-                                            <p className="text-muted-foreground mt-0.5 text-[10px]">
-                                                {selectedFile.editable
-                                                    ? 'Dapat diedit · simpan membuat deployment baru'
-                                                    : 'Pratinjau teks tidak tersedia'}
-                                            </p>
-                                        </div>
-                                        {selectedFile.editable && (
-                                            <button
-                                                form="file-editor"
-                                                disabled={
-                                                    editor.processing ||
-                                                    editor.data.content ===
-                                                        selectedFile.content
-                                                }
-                                                className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-45"
-                                            >
-                                                <Save className="size-3.5" />
-                                                {editor.processing
-                                                    ? 'Menyimpan…'
-                                                    : 'Simpan revisi'}
-                                            </button>
-                                        )}
-                                    </div>
-                                    {selectedFile.editable ? (
-                                        <form
-                                            id="file-editor"
-                                            onSubmit={saveFile}
-                                            className="flex min-h-0 flex-1 flex-col"
-                                        >
-                                            <textarea
-                                                aria-label={`Isi file ${selectedFile.path}`}
-                                                value={editor.data.content}
-                                                onChange={(event) =>
-                                                    editor.setData(
-                                                        'content',
-                                                        event.target.value,
-                                                    )
-                                                }
-                                                spellCheck={false}
-                                                className="min-h-[610px] flex-1 resize-none bg-[#091226] p-5 font-mono text-xs leading-6 text-blue-50 outline-none sm:p-7"
-                                            />
-                                            {editor.errors.content && (
-                                                <p className="border-t bg-red-50 px-4 py-2 text-xs text-red-700">
-                                                    {editor.errors.content}
-                                                </p>
-                                            )}
-                                        </form>
-                                    ) : (
-                                        <div className="grid flex-1 place-items-center p-8 text-center">
-                                            <div>
-                                                <FileArchive className="mx-auto size-10 text-blue-300" />
-                                                <h3 className="mt-3 font-bold">
-                                                    File biner
-                                                </h3>
-                                                <p className="text-muted-foreground mt-1 text-xs">
-                                                    File ini disajikan apa
-                                                    adanya dan tidak dapat
-                                                    diedit di browser.
-                                                </p>
-                                            </div>
-                                        </div>
-                                    )}
-                                </>
-                            ) : (
-                                <div className="text-muted-foreground grid flex-1 place-items-center p-8 text-sm">
-                                    Pilih file untuk mulai.
-                                </div>
-                            )}
+                    <section className="grid items-start gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
+                        <div className="luncur-card flex max-h-[75vh] min-h-0 flex-col overflow-hidden rounded-2xl">
+                            <FileExplorer
+                                files={files}
+                                selectedId={selectedFile?.id ?? null}
+                                onSelect={selectFile}
+                                onCreate={(directory) =>
+                                    openFileAction('create', null, directory)
+                                }
+                                onUpload={(directory) => {
+                                    setTargetDirectory(directory);
+                                    assetInput.current?.click();
+                                }}
+                                onRename={(file) =>
+                                    openFileAction('rename', file)
+                                }
+                                onDelete={(file) =>
+                                    openFileAction('delete', file)
+                                }
+                                onBatchMove={(selected) =>
+                                    setBatchAction({
+                                        kind: 'move',
+                                        files: selected,
+                                    })
+                                }
+                                onBatchDelete={(selected) =>
+                                    setBatchAction({
+                                        kind: 'delete',
+                                        files: selected,
+                                    })
+                                }
+                            />
+                            <input
+                                ref={assetInput}
+                                type="file"
+                                multiple
+                                hidden
+                                onChange={uploadAssets}
+                            />
+                        </div>
+
+                        <div className="luncur-card min-w-0 rounded-2xl p-4">
+                            <EditorPanel
+                                accountId={auth?.user?.id ?? null}
+                                projectId={project.id}
+                                lockVersion={project.lockVersion}
+                                files={files}
+                                selectedFile={selectedFile}
+                                onSave={saveEditorChanges}
+                                processing={editorSave.processing}
+                                errors={{
+                                    ...editorSave.errors,
+                                    ...operation.errors,
+                                }}
+                            />
                         </div>
                     </section>
                 )}
 
                 {tab === 'history' && (
-                    <section className="luncur-card rounded-3xl p-5 sm:p-7">
-                        <div className="flex items-start justify-between gap-4">
-                            <div>
-                                <span className="luncur-kicker">
-                                    Immutable deployment
-                                </span>
-                                <h2 className="font-display mt-3 text-2xl font-bold">
-                                    Riwayat publikasi
-                                </h2>
-                                <p className="text-muted-foreground mt-2 text-sm">
-                                    Setiap upload dan penyimpanan editor membuat
-                                    revisi baru. Unduh ZIP revisi mana pun tanpa
-                                    mengubah website aktif.
+                    <section className="space-y-5">
+                        <RevisionHistory
+                            projectSlug={project.id}
+                            projectId={project.id}
+                            revisions={deployments.data}
+                            pagination={{
+                                currentPage: deployments.current_page,
+                                lastPage: deployments.last_page,
+                                prevUrl: deployments.prev_page_url,
+                                nextUrl: deployments.next_page_url,
+                                total: deployments.total,
+                            }}
+                            onPublish={(item) => publishRevision(item)}
+                            onRestore={restoreRevision}
+                            busy={publish.processing}
+                            canPublish={!project.isSuspended}
+                        />
+
+                        <div className="luncur-card rounded-2xl p-4">
+                            <h2 className="text-sm font-bold">
+                                Aktivitas terbaru
+                            </h2>
+                            {activity.length === 0 ? (
+                                <p className="text-muted-foreground mt-2 text-xs">
+                                    Belum ada aktivitas tercatat.
                                 </p>
-                            </div>
-                            <History className="size-7 text-blue-500" />
-                        </div>
-                        <div className="mt-7 space-y-3">
-                            {deployments.map((deployment, index) => (
-                                <div
-                                    key={deployment.id}
-                                    className={`flex flex-col gap-4 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between ${deployment.isCurrent ? 'border-blue-300 bg-blue-50/60 dark:bg-blue-950/30' : 'bg-background/55'}`}
-                                >
-                                    <div className="flex min-w-0 gap-3">
-                                        <span
-                                            className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${deployment.isCurrent ? 'bg-blue-600 text-white' : 'bg-muted text-muted-foreground'}`}
+                            ) : (
+                                <ul className="mt-3 space-y-2">
+                                    {activity.map((event) => (
+                                        <li
+                                            key={event.id}
+                                            className="flex flex-wrap items-center gap-2 text-xs"
                                         >
-                                            {deployment.source === 'editor' ? (
-                                                <Code2 className="size-4" />
-                                            ) : (
-                                                <Rocket className="size-4" />
+                                            <span className="font-semibold">
+                                                {activityLabel[event.action] ??
+                                                    event.action}
+                                            </span>
+                                            {event.actor && (
+                                                <span className="text-muted-foreground">
+                                                    {event.actor}
+                                                </span>
                                             )}
-                                        </span>
-                                        <div className="min-w-0">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <p className="text-sm font-bold">
-                                                    Deployment{' '}
-                                                    {deployments.length - index}
-                                                </p>
-                                                {deployment.isCurrent && (
-                                                    <span className="rounded-full bg-blue-600 px-2 py-0.5 text-[9px] font-bold text-white">
-                                                        AKTIF
-                                                    </span>
-                                                )}
-                                            </div>
-                                            <p className="text-muted-foreground mt-1 truncate text-xs">
-                                                {deployment.originalName ??
-                                                    'Deployment'}{' '}
-                                                · {deployment.fileCount} file ·{' '}
-                                                {formatBytes(
-                                                    deployment.totalSize,
-                                                )}
-                                            </p>
-                                            <p className="text-muted-foreground mt-1 flex items-center gap-1 text-[10px]">
-                                                <Clock3 className="size-3" />
-                                                {new Intl.DateTimeFormat(
-                                                    'id-ID',
-                                                    {
-                                                        dateStyle: 'medium',
-                                                        timeStyle: 'short',
-                                                    },
-                                                ).format(
-                                                    new Date(
-                                                        deployment.publishedAt,
-                                                    ),
-                                                )}
-                                                {deployment.actor
-                                                    ? ` · ${deployment.actor}`
+                                            <span className="text-muted-foreground">
+                                                {event.createdAt
+                                                    ? new Date(
+                                                          event.createdAt,
+                                                      ).toLocaleString('id-ID')
                                                     : ''}
-                                            </p>
-                                        </div>
-                                    </div>
-                                    <div className="flex shrink-0 flex-wrap gap-2">
-                                        {deployments.length > 1 && (
-                                            <Link
-                                                href={`/projects/${project.slug}/deployments/${deployment.id}/compare?base=${deployments[index + 1]?.id ?? deployments[index - 1].id}`}
-                                                aria-label={`Bandingkan deployment ${deployments.length - index}`}
-                                                className="dark:bg-card inline-flex items-center justify-center gap-2 rounded-xl border bg-white px-3.5 py-2 text-xs font-semibold hover:border-blue-300 hover:text-blue-700"
-                                            >
-                                                <GitCompareArrows className="size-3.5" />
-                                                Bandingkan
-                                            </Link>
-                                        )}
-                                        <a
-                                            href={`/projects/${project.slug}/deployments/${deployment.id}/download`}
-                                            download
-                                            aria-label={`Unduh ZIP deployment ${deployments.length - index}`}
-                                            className="dark:bg-card inline-flex items-center justify-center gap-2 rounded-xl border bg-white px-3.5 py-2 text-xs font-semibold hover:border-blue-300 hover:text-blue-700"
-                                        >
-                                            <Download className="size-3.5" />
-                                            Unduh ZIP
-                                        </a>
-                                        {!deployment.isCurrent && (
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    router.post(
-                                                        `/projects/${project.slug}/deployments/${deployment.id}/rollback`,
-                                                        {},
-                                                        {
-                                                            preserveScroll: true,
-                                                        },
-                                                    )
-                                                }
-                                                className="dark:bg-card inline-flex items-center justify-center gap-2 rounded-xl border bg-white px-3.5 py-2 text-xs font-semibold hover:border-blue-300 hover:text-blue-700"
-                                            >
-                                                <RefreshCcw className="size-3.5" />
-                                                Aktifkan lagi
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-                            ))}
+                                            </span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
                         </div>
                     </section>
                 )}
 
+                {tab === 'access' && (
+                    <section className="luncur-card rounded-2xl p-5">
+                        <ProjectAccessPanel
+                            shares={shares}
+                            domains={domains}
+                            revisions={revisionOptions}
+                            shareUrl={flash.shareUrl ?? null}
+                            processing={access.processing}
+                            errors={access.errors}
+                            onCreateShare={(payload) => {
+                                router.post(
+                                    `/projects/${project.id}/shares`,
+                                    payload,
+                                    { preserveScroll: true },
+                                );
+                            }}
+                            onRevokeShare={(share) => {
+                                router.delete(
+                                    `/projects/${project.id}/shares/${share.id}`,
+                                    { preserveScroll: true },
+                                );
+                            }}
+                            onAddDomain={(host) => {
+                                router.post(
+                                    `/projects/${project.id}/domains`,
+                                    { host },
+                                    { preserveScroll: true },
+                                );
+                            }}
+                            onVerifyDomain={(domain) => {
+                                router.post(
+                                    `/projects/${project.id}/domains/${domain.id}/verify`,
+                                    {},
+                                    { preserveScroll: true },
+                                );
+                            }}
+                            onRemoveDomain={(domain) => {
+                                router.delete(
+                                    `/projects/${project.id}/domains/${domain.id}`,
+                                    { preserveScroll: true },
+                                );
+                            }}
+                        />
+                    </section>
+                )}
+
                 {tab === 'settings' && (
-                    <section className="grid gap-4 xl:grid-cols-[1fr_360px]">
+                    <section className="grid gap-4 xl:grid-cols-2">
                         <form
                             onSubmit={saveSettings}
-                            className="luncur-card rounded-3xl p-5 sm:p-7"
+                            className="luncur-card space-y-4 rounded-2xl p-5"
                         >
-                            <span className="luncur-kicker">
-                                Identitas website
-                            </span>
-                            <h2 className="font-display mt-3 text-2xl font-bold">
-                                Pengaturan proyek
+                            <h2 className="text-sm font-bold">
+                                Nama dan alamat
                             </h2>
-                            <div className="mt-6 grid gap-5 sm:grid-cols-2">
-                                <label className="grid gap-2 text-xs font-bold">
-                                    Nama proyek
-                                    <input
-                                        value={settings.data.name}
-                                        onChange={(event) =>
-                                            settings.setData(
-                                                'name',
-                                                event.target.value,
-                                            )
-                                        }
-                                        className="bg-background h-11 rounded-xl border px-3 text-sm font-normal outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                                    />
-                                    {settings.errors.name && (
-                                        <span className="font-normal text-red-600">
-                                            {settings.errors.name}
-                                        </span>
-                                    )}
+                            <div>
+                                <label
+                                    htmlFor="project-name"
+                                    className="mb-1.5 block text-xs font-semibold"
+                                >
+                                    Nama
                                 </label>
-                                <label className="grid gap-2 text-xs font-bold">
-                                    Slug URL
-                                    <div className="bg-background flex h-11 items-center rounded-xl border focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100">
-                                        <span className="text-muted-foreground pl-3 text-xs font-normal">
-                                            /s/
-                                        </span>
-                                        <input
-                                            value={settings.data.slug}
-                                            onChange={(event) =>
-                                                settings.setData(
-                                                    'slug',
-                                                    event.target.value,
-                                                )
-                                            }
-                                            className="min-w-0 flex-1 bg-transparent px-1 pr-3 text-sm font-normal outline-none"
-                                        />
-                                    </div>
-                                    {settings.errors.slug && (
-                                        <span className="font-normal text-red-600">
-                                            {settings.errors.slug}
-                                        </span>
-                                    )}
-                                </label>
-                            </div>
-                            <label className="bg-background/60 mt-6 flex items-center justify-between gap-4 rounded-2xl border p-4">
-                                <span>
-                                    <strong className="block text-sm">
-                                        Website publik
-                                    </strong>
-                                    <small className="text-muted-foreground mt-1 block text-xs">
-                                        Jika dimatikan, URL publik akan
-                                        menampilkan 404. Preview tetap tersedia.
-                                    </small>
-                                </span>
-                                <button
-                                    type="button"
-                                    role="switch"
-                                    aria-checked={settings.data.is_published}
-                                    onClick={() =>
+                                <input
+                                    id="project-name"
+                                    value={settings.data.name}
+                                    onChange={(event) =>
                                         settings.setData(
-                                            'is_published',
-                                            !settings.data.is_published,
+                                            'name',
+                                            event.target.value,
                                         )
                                     }
-                                    className={`relative h-7 w-12 shrink-0 rounded-full transition ${settings.data.is_published ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'}`}
+                                    className="w-full rounded-lg border px-3 py-2 text-sm"
+                                />
+                                {settings.errors.name && (
+                                    <p className="mt-1 text-xs text-red-600">
+                                        {settings.errors.name}
+                                    </p>
+                                )}
+                            </div>
+                            <div>
+                                <label
+                                    htmlFor="project-slug"
+                                    className="mb-1.5 block text-xs font-semibold"
                                 >
-                                    <span
-                                        className={`absolute top-1 size-5 rounded-full bg-white shadow transition ${settings.data.is_published ? 'left-6' : 'left-1'}`}
-                                    />
-                                </button>
-                            </label>
+                                    Alamat publik
+                                </label>
+                                <input
+                                    id="project-slug"
+                                    value={settings.data.slug}
+                                    onChange={(event) =>
+                                        settings.setData(
+                                            'slug',
+                                            event.target.value,
+                                        )
+                                    }
+                                    className="w-full rounded-lg border px-3 py-2 font-mono text-sm"
+                                />
+                                <p className="text-muted-foreground mt-1 text-[10px]">
+                                    Alamat lama tetap dicadangkan untuk akun
+                                    Anda, tetapi tidak lagi melayani konten.
+                                </p>
+                                {settings.errors.slug && (
+                                    <p className="mt-1 text-xs text-red-600">
+                                        {settings.errors.slug}
+                                    </p>
+                                )}
+                                {settings.errors.base_version && (
+                                    <p className="mt-1 text-xs text-amber-700">
+                                        {settings.errors.base_version}
+                                    </p>
+                                )}
+                            </div>
                             <button
+                                type="submit"
                                 disabled={settings.processing}
-                                className="mt-6 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-blue-700"
+                                className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
                             >
-                                <Check className="size-3.5" />
                                 Simpan pengaturan
                             </button>
                         </form>
-                        <aside className="luncur-card rounded-3xl border-amber-200 p-5 sm:p-7 dark:border-amber-900">
-                            <span className="inline-flex rounded-full bg-amber-50 px-3 py-1 text-[10px] font-bold tracking-[.08em] text-amber-800 uppercase dark:bg-amber-950 dark:text-amber-300">
-                                Zona berbahaya
-                            </span>
-                            <h2 className="font-display mt-4 text-xl font-bold">
-                                Hapus proyek
+
+                        <form
+                            onSubmit={saveConfiguration}
+                            className="luncur-card space-y-4 rounded-2xl p-5"
+                        >
+                            <h2 className="text-sm font-bold">
+                                Cara melayani halaman
                             </h2>
-                            <p className="text-muted-foreground mt-2 text-xs leading-5">
-                                Semua deployment, metadata, dan file proyek akan
-                                dihapus permanen.
+                            <p className="text-muted-foreground text-xs">
+                                Pengaturan ini disimpan bersama rilis, sehingga
+                                pemulihan mengembalikan perilaku yang sama.
+                            </p>
+                            <div>
+                                <label
+                                    htmlFor="routing-mode"
+                                    className="mb-1.5 block text-xs font-semibold"
+                                >
+                                    Mode routing
+                                </label>
+                                <select
+                                    id="routing-mode"
+                                    value={configure.data.routing}
+                                    onChange={(event) =>
+                                        configure.setData(
+                                            'routing',
+                                            event.target.value,
+                                        )
+                                    }
+                                    className="w-full rounded-lg border px-3 py-2 text-sm"
+                                >
+                                    <option value="static">
+                                        Statis — halaman tidak dikenal
+                                        menghasilkan 404
+                                    </option>
+                                    <option value="spa">
+                                        SPA — rute tanpa ekstensi kembali ke
+                                        index.html
+                                    </option>
+                                </select>
+                            </div>
+                            <div>
+                                <label
+                                    htmlFor="not-found-doc"
+                                    className="mb-1.5 block text-xs font-semibold"
+                                >
+                                    Halaman 404 khusus (opsional)
+                                </label>
+                                <input
+                                    id="not-found-doc"
+                                    value={configure.data.not_found}
+                                    onChange={(event) =>
+                                        configure.setData(
+                                            'not_found',
+                                            event.target.value,
+                                        )
+                                    }
+                                    placeholder="404.html"
+                                    className="w-full rounded-lg border px-3 py-2 font-mono text-sm"
+                                />
+                                {(configure.errors.not_found ||
+                                    configure.errors.routing) && (
+                                    <p className="mt-1 text-xs text-red-600">
+                                        {configure.errors.not_found ??
+                                            configure.errors.routing}
+                                    </p>
+                                )}
+                            </div>
+                            <button
+                                type="submit"
+                                disabled={
+                                    configure.processing ||
+                                    project.publishedRelease === null
+                                }
+                                className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+                            >
+                                {project.publishedRelease === null
+                                    ? 'Publikasikan dulu'
+                                    : 'Simpan pengaturan rilis'}
+                            </button>
+                        </form>
+
+                        <div className="luncur-card space-y-3 rounded-2xl border-red-200 p-5 xl:col-span-2 dark:border-red-900">
+                            <h2 className="text-sm font-bold">
+                                Pindahkan ke sampah
+                            </h2>
+                            <p className="text-muted-foreground text-xs">
+                                Website berhenti dilayani publik dan tidak
+                                dihitung sebagai proyek aktif. File tetap ada
+                                sampai Anda menghapusnya permanen dari halaman
+                                sampah.
                             </p>
                             <button
                                 type="button"
                                 onClick={destroyProject}
-                                className="mt-6 inline-flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-bold text-amber-900 hover:bg-amber-100 dark:bg-amber-950 dark:text-amber-100"
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 px-4 py-2 text-xs font-bold text-red-700"
                             >
-                                <Trash2 className="size-3.5" />
-                                Hapus proyek
+                                Pindahkan ke sampah
                             </button>
-                        </aside>
+                        </div>
                     </section>
                 )}
             </div>
@@ -726,8 +1162,5 @@ export default function ProjectShow({
 }
 
 ProjectShow.layout = {
-    breadcrumbs: [
-        { title: 'Proyek', href: '/dashboard' },
-        { title: 'Detail', href: '#' },
-    ],
+    breadcrumbs: [{ title: 'Proyek', href: '/dashboard' }],
 };
