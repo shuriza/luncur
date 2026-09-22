@@ -43,10 +43,10 @@ class DeploymentApiController extends Controller
         ]);
 
         $key = $validated['idempotency_key'] ?? null;
-        $fingerprint = hash('sha256', (string) $request->file('upload')?->getClientOriginalName());
+        $fingerprint = $this->uploadFingerprint($request);
 
         if ($key !== null) {
-            $existing = $this->replay($request->user()->id, $key, 'deploy', $fingerprint);
+            $existing = $this->replay($request->user()->id, $model->id, $key, 'deploy', $fingerprint);
             if ($existing !== null) {
                 return response()->json($existing, 200);
             }
@@ -91,7 +91,7 @@ class DeploymentApiController extends Controller
         $fingerprint = hash('sha256', json_encode($validated, JSON_THROW_ON_ERROR));
 
         if ($key !== null) {
-            $existing = $this->replay($request->user()->id, $key, 'publish', $fingerprint);
+            $existing = $this->replay($request->user()->id, $model->id, $key, 'publish', $fingerprint);
             if ($existing !== null) {
                 return response()->json($existing, 200);
             }
@@ -109,8 +109,10 @@ class DeploymentApiController extends Controller
             actor: $request->user(),
             deployment: $deployment,
             configuration: [
-                'routing' => $validated['configuration']['routing'] ?? 'static',
-                'not_found' => $validated['configuration']['not_found'] ?? null,
+                'routing' => $validated['configuration']['routing'] ?? $model->servingConfiguration()['routing'],
+                'not_found' => array_key_exists('not_found', $validated['configuration'] ?? [])
+                    ? $validated['configuration']['not_found']
+                    : null,
             ],
             expectedVersion: $validated['base_version'] ?? null,
         );
@@ -164,12 +166,32 @@ class DeploymentApiController extends Controller
     }
 
     /**
+     * Identify the uploaded archive by its contents, not its name.
+     *
+     * The name alone is not enough: a pipeline that re-runs with the same
+     * idempotency key and a *changed* archive of the same name would be served
+     * the previous deployment as a replay, and the pipeline would report
+     * success for bytes that were never stored.
+     */
+    private function uploadFingerprint(Request $request): string
+    {
+        $upload = $request->file('upload');
+        $path = $upload?->getRealPath();
+
+        return hash('sha256', implode("\0", [
+            (string) $upload?->getClientOriginalName(),
+            is_string($path) && is_file($path) ? (string) hash_file('sha256', $path) : '',
+        ]));
+    }
+
+    /**
      * @return array<string, mixed>|null
      */
-    private function replay(int $actorId, string $key, string $action, string $fingerprint): ?array
+    private function replay(int $actorId, string $projectId, string $key, string $action, string $fingerprint): ?array
     {
         $operation = Operation::query()
             ->where('actor_id', $actorId)
+            ->where('project_id', $projectId)
             ->where('idempotency_key', $key)
             ->first();
 

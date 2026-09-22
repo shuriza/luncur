@@ -158,24 +158,40 @@ class ProjectReleaseService
 
     public function suspend(Project $project, User $actor, string $reason): void
     {
-        $project->forceFill([
+        $this->flipSuspension($project, $actor, 'suspend', [
             'suspended_at' => now(),
             'suspension_reason' => $reason,
-            'lock_version' => $project->lock_version + 1,
-        ])->save();
-
-        $this->record($project, $actor, 'suspend', ['reason' => $reason]);
+        ], ['reason' => $reason]);
     }
 
     public function resume(Project $project, User $actor): void
     {
-        $project->forceFill([
+        $this->flipSuspension($project, $actor, 'resume', [
             'suspended_at' => null,
             'suspension_reason' => null,
-            'lock_version' => $project->lock_version + 1,
-        ])->save();
+        ], []);
+    }
 
-        $this->record($project, $actor, 'resume', []);
+    /**
+     * Toggle suspension under the same optimistic-concurrency rule as every
+     * other project mutation.
+     *
+     * `forceFill(...)->save()` bumped the lock version from a value read outside
+     * any transaction, so a suspend racing a publish would silently discard the
+     * loser's write and still advance the version — leaving both writers
+     * believing they had succeeded.
+     *
+     * @param  array<string, mixed>  $attributes
+     * @param  array<string, mixed>  $details
+     */
+    private function flipSuspension(Project $project, User $actor, string $action, array $attributes, array $details): void
+    {
+        DB::transaction(function () use ($project, $actor, $action, $attributes, $details): void {
+            $current = $this->lockProject($project, null);
+
+            $this->applyPointer($project, $current->lock_version, $attributes);
+            $this->record($project, $actor, $action, $details);
+        });
     }
 
     /**
