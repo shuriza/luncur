@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\StaleProjectException;
 use App\Models\Deployment;
 use App\Models\DeploymentFile;
 use App\Models\Project;
@@ -41,10 +42,100 @@ class SiteDeploymentService
     /** @var list<string> */
     private const EDITABLE_EXTENSIONS = ['css', 'htm', 'html', 'js', 'mjs', 'json', 'webmanifest', 'md', 'svg', 'txt', 'xml'];
 
-    public function deployUpload(Project $project, User $actor, UploadedFile $upload): Deployment
-    {
+    public function deployUpload(
+        Project $project,
+        User $actor,
+        UploadedFile $upload,
+        ?int $expectedVersion = null,
+        ?string $note = null,
+    ): Deployment {
         if ($upload->getSize() > self::MAX_UPLOAD_BYTES) {
             throw ValidationException::withMessages(['upload' => 'Ukuran upload maksimal 15 MB.']);
+        }
+
+        // Every revision is kept, so the account limit is checked against the
+        // whole store rather than only the active snapshot.
+        $size = (int) $upload->getSize();
+        app(StorageQuotaService::class)->assertCapacity($actor, $size * 2);
+
+        $deployment = $this->createProcessingDeployment(
+            project: $project,
+            actor: $actor,
+            source: 'upload',
+            originalName: $upload->getClientOriginalName(),
+            expectedVersion: $expectedVersion,
+            note: $note,
+            reservedSize: $size * 2,
+        );
+
+        return $this->prepareReservedDeployment($deployment, $upload, $project);
+    }
+
+    /**
+     * Reserve a revision row before its files exist.
+     *
+     * The row is visible immediately, which is what lets a queued upload report
+     * progress and lets a failure explain itself instead of vanishing. The space
+     * a job holds is recorded as `reserved_size`, so two concurrent uploads
+     * cannot both spend the same allowance.
+     */
+    public function createProcessingDeployment(
+        Project $project,
+        User $actor,
+        string $source,
+        ?string $originalName,
+        ?int $expectedVersion,
+        ?string $note,
+        int $reservedSize,
+    ): Deployment {
+        return DB::transaction(function () use (
+            $project,
+            $actor,
+            $source,
+            $originalName,
+            $expectedVersion,
+            $note,
+            $reservedSize,
+        ): Deployment {
+            $current = Project::whereKey($project->id)->lockForUpdate()->first();
+            if (! $current instanceof Project) {
+                abort(404);
+            }
+            if ($expectedVersion !== null && $current->lock_version !== $expectedVersion) {
+                throw StaleProjectException::forField('base_version');
+            }
+
+            return $project->deployments()->create([
+                'actor_id' => $actor->id,
+                'source' => $source,
+                'original_name' => $originalName,
+                'file_count' => 0,
+                'total_size' => 0,
+                'reserved_size' => $reservedSize,
+                'status' => Deployment::STATUS_PROCESSING,
+                'heartbeat_at' => now(),
+                'note' => $note,
+                'published_at' => now(),
+            ]);
+        });
+    }
+
+    /**
+     * Unpack a stored upload into a reserved revision and commit it.
+     *
+     * A failure is recorded on the revision itself before the exception travels
+     * on, so the reason survives the request that triggered it.
+     */
+    public function prepareReservedDeployment(
+        Deployment $deployment,
+        UploadedFile $upload,
+        ?Project $project = null,
+    ): Deployment {
+        // The caller's project instance is refreshed by the commit, so pass it
+        // through instead of loading a second instance that nobody holds.
+        $project ??= $deployment->project;
+        if (! $project instanceof Project) {
+            abort(404);
         }
 
         $staging = $this->makeStagingDirectory();
@@ -64,18 +155,43 @@ class SiteDeploymentService
                 ]);
             }
 
-            return $this->publishDirectory(
-                project: $project,
-                actor: $actor,
-                staging: $staging,
-                source: 'upload',
-                originalName: $upload->getClientOriginalName(),
-            );
+            return $this->commitStaging($deployment, $project, $staging);
         } catch (\Throwable $exception) {
             File::deleteDirectory($staging);
+            $this->failDeployment($deployment, $this->failureReason($exception));
 
             throw $exception;
         }
+    }
+
+    /**
+     * Mark a revision as failed and release the space it reserved.
+     */
+    public function failDeployment(Deployment $deployment, string $reason): void
+    {
+        $deployment->forceFill([
+            'status' => Deployment::STATUS_FAILED,
+            'failure_reason' => Str::limit($reason, 500, ''),
+            'reserved_size' => 0,
+            'heartbeat_at' => null,
+        ])->save();
+    }
+
+    /**
+     * A validation failure carries its explanation in the error bag, not in the
+     * exception message, so unwrap it before storing.
+     */
+    private function failureReason(\Throwable $exception): string
+    {
+        if ($exception instanceof ValidationException) {
+            $messages = array_merge(...array_values($exception->errors()));
+
+            if ($messages !== []) {
+                return (string) reset($messages);
+            }
+        }
+
+        return $exception->getMessage() !== '' ? $exception->getMessage() : 'Revisi tidak dapat disiapkan.';
     }
 
     public function deployEdit(
@@ -84,6 +200,7 @@ class SiteDeploymentService
         User $actor,
         DeploymentFile $file,
         string $content,
+        ?int $expectedVersion = null,
     ): Deployment {
         if ($base->project_id !== $project->id || $file->deployment_id !== $base->id || ! $file->editable) {
             abort(404);
@@ -121,6 +238,7 @@ class SiteDeploymentService
                 staging: $staging,
                 source: 'editor',
                 originalName: $file->path,
+                expectedVersion: $expectedVersion,
             );
         } catch (\Throwable $exception) {
             File::deleteDirectory($staging);
@@ -129,13 +247,389 @@ class SiteDeploymentService
         }
     }
 
-    public function rollback(Project $project, Deployment $deployment): void
-    {
-        if ($deployment->project_id !== $project->id) {
-            abort(404);
+    public function manageFile(
+        Project $project, User $actor, ?int $expectedVersion, string $operation,
+        ?DeploymentFile $file = null, ?string $path = null, string $content = '',
+    ): Deployment {
+        abort_unless(in_array($operation, ['create', 'rename', 'delete'], true), 404);
+        abort_unless($operation === 'create' || ($file instanceof DeploymentFile), 404);
+
+        $operations = [[
+            'type' => $operation,
+            'path' => $file === null ? ($path ?? '') : $file->path,
+            'target' => $path,
+            'content' => $content,
+        ]];
+
+        return $this->applyOperations($project, $actor, $expectedVersion, $operations, 'editor', $file);
+    }
+
+    /**
+     * Apply several file operations as one immutable revision. Every operation
+     * is validated against the resulting file set before anything is written,
+     * so a single bad entry cannot leave a half-applied revision behind.
+     *
+     * @param  list<array{type: string, path: string, target?: string|null, content?: string|null}>  $operations
+     */
+    public function manageFiles(
+        Project $project,
+        User $actor,
+        ?int $expectedVersion,
+        array $operations,
+    ): Deployment {
+        if ($operations === []) {
+            throw ValidationException::withMessages(['operations' => 'Tidak ada operasi file yang dikirim.']);
         }
 
-        $project->update(['current_deployment_id' => $deployment->id]);
+        return $this->applyOperations($project, $actor, $expectedVersion, $operations, 'editor');
+    }
+
+    /**
+     * Save edited content for several existing files as one revision.
+     *
+     * @param  array<string, string>  $contents  path => new content
+     */
+    public function editFiles(
+        Project $project,
+        User $actor,
+        ?int $expectedVersion,
+        array $contents,
+    ): Deployment {
+        $operations = [];
+        foreach ($contents as $path => $content) {
+            $operations[] = [
+                'type' => 'edit',
+                'path' => (string) $path,
+                'target' => (string) $path,
+                'content' => $content,
+            ];
+        }
+
+        if ($operations === []) {
+            throw ValidationException::withMessages(['files' => 'Tidak ada perubahan yang dikirim.']);
+        }
+
+        return $this->applyOperations($project, $actor, $expectedVersion, $operations, 'editor');
+    }
+
+    /**
+     * Add or replace binary assets as one revision.
+     *
+     * Binary content cannot travel through the JSON file-operation path, so the
+     * bytes are written straight into staging. Existing paths are replaced in
+     * place, which is how "replace this image" works without a second endpoint.
+     *
+     * @param  array<string, string>  $contents  path => raw bytes
+     */
+    public function addBinaryFiles(
+        Project $project,
+        User $actor,
+        ?int $expectedVersion,
+        array $contents,
+    ): Deployment {
+        if ($contents === []) {
+            throw ValidationException::withMessages(['assets' => 'Tidak ada berkas yang dikirim.']);
+        }
+
+        $project->refresh();
+        if ($expectedVersion !== null && $project->lock_version !== $expectedVersion) {
+            throw StaleProjectException::forField('base_version');
+        }
+
+        $base = $project->workingDeployment;
+        abort_unless($base instanceof Deployment, 404);
+
+        $total = 0;
+        foreach ($contents as $path => $bytes) {
+            $normalized = str_replace('\\', '/', (string) $path);
+            $this->assertSafeRelativePath($normalized);
+            $total += strlen($bytes);
+        }
+
+        if ($total > self::MAX_UPLOAD_BYTES) {
+            throw ValidationException::withMessages([
+                'assets' => 'Total ukuran aset melebihi batas 15 MB.',
+            ]);
+        }
+
+        $staging = $this->makeStagingDirectory();
+
+        try {
+            if (! File::copyDirectory($this->directory($project, $base), $staging)) {
+                throw ValidationException::withMessages(['assets' => 'Revisi tidak dapat disiapkan.']);
+            }
+
+            foreach ($contents as $path => $bytes) {
+                $normalized = str_replace('\\', '/', (string) $path);
+                $target = $this->safeAbsolutePath($staging, $normalized);
+                File::ensureDirectoryExists(dirname($target));
+
+                if (File::put($target, $bytes) !== strlen($bytes)) {
+                    throw ValidationException::withMessages(['assets' => "Aset {$normalized} tidak dapat disimpan."]);
+                }
+            }
+
+            return $this->publishDirectory(
+                project: $project,
+                actor: $actor,
+                staging: $staging,
+                source: 'upload',
+                originalName: implode(', ', array_keys($contents)),
+                expectedVersion: $expectedVersion,
+            );
+        } catch (\Throwable $exception) {
+            File::deleteDirectory($staging);
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * @param  list<array{type: string, path: string, target?: string|null, content?: string|null}>  $operations
+     */
+    private function applyOperations(
+        Project $project,
+        User $actor,
+        ?int $expectedVersion,
+        array $operations,
+        string $source,
+        ?DeploymentFile $file = null,
+    ): Deployment {
+        $project->refresh();
+        if ($expectedVersion !== null && $project->lock_version !== $expectedVersion) {
+            throw StaleProjectException::forField('base_version');
+        }
+
+        $base = $project->workingDeployment;
+        abort_unless($base instanceof Deployment, 404);
+
+        // A file ID from another revision or another project is not actionable.
+        // Checked after the version so an outdated client is told to reload
+        // rather than being shown a confusing 404.
+        if ($file !== null) {
+            abort_unless($file->deployment_id === $base->id, 404);
+        }
+
+        try {
+            $planned = $this->planOperations($base, $operations);
+
+            $staging = $this->makeStagingDirectory();
+
+            try {
+                if (! File::copyDirectory($this->directory($project, $base), $staging)) {
+                    throw ValidationException::withMessages(['path' => 'Revisi tidak dapat disiapkan.']);
+                }
+
+                $this->applyToStaging($staging, $planned);
+
+                return $this->publishDirectory(
+                    project: $project,
+                    actor: $actor,
+                    staging: $staging,
+                    source: $source,
+                    originalName: $planned[0]['target'],
+                    expectedVersion: $expectedVersion,
+                );
+            } catch (\Throwable $exception) {
+                File::deleteDirectory($staging);
+                throw $exception;
+            }
+        } catch (ValidationException $exception) {
+            throw ValidationException::withMessages($this->remapErrors($exception->errors()));
+        }
+    }
+
+    /**
+     * Validate a whole batch against the resulting file set before writing.
+     *
+     * @param  list<array{type: string, path: string, target?: string|null, content?: string|null}>  $operations
+     * @return list<array{type: string, from: string|null, target: string, content: string|null}>
+     */
+    private function planOperations(Deployment $base, array $operations): array
+    {
+        $existing = [];
+        foreach ($base->files as $file) {
+            $existing[mb_strtolower($file->path, 'UTF-8')] = $file->path;
+        }
+
+        $planned = [];
+        $current = $existing;
+
+        foreach ($operations as $index => $operation) {
+            $type = $operation['type'];
+            if (! in_array($type, ['create', 'rename', 'delete', 'edit'], true)) {
+                throw ValidationException::withMessages(['operations' => 'Operasi ke-'.($index + 1).' tidak dikenal.']);
+            }
+
+            // No trimming: an absolute path must be rejected, not silently fixed.
+            $path = str_replace('\\', '/', $operation['path']);
+            $this->assertSafeRelativePath($path);
+
+            $key = mb_strtolower($path, 'UTF-8');
+
+            if ($type === 'create') {
+                if (isset($current[$key])) {
+                    throw ValidationException::withMessages(['path' => 'Path sudah ada atau berbenturan dengan nama file/folder.']);
+                }
+
+                $target = str_replace('\\', '/', (string) ($operation['target'] ?? $path));
+                $this->assertSafeRelativePath($target);
+                $this->assertNoPathConflict($current, $target, null);
+
+                $content = (string) ($operation['content'] ?? '');
+                $this->assertEditableContent($target, $content);
+                $current[mb_strtolower($target, 'UTF-8')] = $target;
+                $planned[] = ['type' => 'create', 'from' => null, 'target' => $target, 'content' => $content];
+
+                continue;
+            }
+
+            if (! isset($current[$key])) {
+                throw ValidationException::withMessages(['path' => "File {$path} tidak ditemukan pada revisi kerja."]);
+            }
+            $sourcePath = $current[$key];
+
+            if ($type === 'delete') {
+                unset($current[$key]);
+                $planned[] = ['type' => 'delete', 'from' => $sourcePath, 'target' => $sourcePath, 'content' => null];
+
+                continue;
+            }
+
+            if ($type === 'edit') {
+                $content = (string) ($operation['content'] ?? '');
+                $this->assertEditableContent($sourcePath, $content);
+                $planned[] = ['type' => 'edit', 'from' => $sourcePath, 'target' => $sourcePath, 'content' => $content];
+
+                continue;
+            }
+
+            $target = str_replace('\\', '/', (string) ($operation['target'] ?? ''));
+            $this->assertSafeRelativePath($target);
+
+            // A rename that does not actually change the path is a no-op that
+            // would silently succeed on case-insensitive filesystems.
+            if (mb_strtolower($target, 'UTF-8') === $key) {
+                throw ValidationException::withMessages(['path' => 'Path sudah ada atau berbenturan dengan nama file/folder.']);
+            }
+
+            $this->assertNoPathConflict($current, $target, $sourcePath);
+
+            unset($current[$key]);
+            $current[mb_strtolower($target, 'UTF-8')] = $target;
+            $planned[] = ['type' => 'rename', 'from' => $sourcePath, 'target' => $target, 'content' => null];
+        }
+
+        $paths = array_map(static fn (string $value): string => mb_strtolower($value, 'UTF-8'), array_values($current));
+        if (! in_array('index.html', $paths, true) && ! in_array('index.htm', $paths, true)) {
+            throw ValidationException::withMessages([
+                'path' => 'Revisi harus tetap memiliki index.html atau index.htm di root.',
+            ]);
+        }
+
+        return $planned;
+    }
+
+    /**
+     * @param  array<string, string>  $current  lowercased path => canonical path
+     */
+    private function assertNoPathConflict(array $current, string $target, ?string $allowSelf): void
+    {
+        $segments = explode('/', $target);
+
+        foreach ($current as $lower => $canonical) {
+            if ($canonical === $allowSelf) {
+                continue;
+            }
+
+            $parts = explode('/', $canonical);
+            foreach ($segments as $index => $segment) {
+                if (! isset($parts[$index]) || mb_strtolower($segment, 'UTF-8') !== mb_strtolower($parts[$index], 'UTF-8')) {
+                    break;
+                }
+
+                if ($segment !== $parts[$index] || $index === count($segments) - 1 || $index === count($parts) - 1) {
+                    throw ValidationException::withMessages(['path' => 'Path sudah ada atau berbenturan dengan nama file/folder.']);
+                }
+            }
+        }
+    }
+
+    private function assertEditableContent(string $path, string $content): void
+    {
+        if (! in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)), self::EDITABLE_EXTENSIONS, true)) {
+            throw ValidationException::withMessages([
+                'path' => 'Gunakan ekstensi file teks: HTML, CSS, JS, JSON, SVG, XML, TXT, atau MD.',
+            ]);
+        }
+
+        if (strlen($content) > self::MAX_EDIT_BYTES || ! $this->isText($content)) {
+            throw ValidationException::withMessages([
+                'content' => 'Isi file harus berupa teks UTF-8 dengan ukuran maksimal 2 MB.',
+            ]);
+        }
+    }
+
+    /**
+     * @param  list<array{type: string, from: string|null, target: string, content: string|null}>  $planned
+     */
+    private function applyToStaging(string $staging, array $planned): void
+    {
+        foreach ($planned as $entry) {
+            if ($entry['type'] === 'delete') {
+                $absolute = $this->safeAbsolutePath($staging, $entry['target']);
+                abort_unless(File::isFile($absolute), 404);
+                if (! File::delete($absolute)) {
+                    throw ValidationException::withMessages(['path' => 'File tidak dapat dihapus.']);
+                }
+                $this->pruneEmptyParents($staging, dirname($absolute));
+
+                continue;
+            }
+
+            $target = $this->safeAbsolutePath($staging, $entry['target']);
+            File::ensureDirectoryExists(dirname($target));
+
+            if ($entry['type'] === 'rename') {
+                $origin = $this->safeAbsolutePath($staging, (string) $entry['from']);
+                abort_unless(File::isFile($origin), 404);
+                if (! File::move($origin, $target)) {
+                    throw ValidationException::withMessages(['path' => 'File tidak dapat dipindahkan.']);
+                }
+                $this->pruneEmptyParents($staging, dirname($origin));
+
+                continue;
+            }
+
+            $content = (string) $entry['content'];
+            if (File::put($target, $content) !== strlen($content)) {
+                throw ValidationException::withMessages(['content' => 'File tidak dapat disimpan.']);
+            }
+        }
+    }
+
+    private function pruneEmptyParents(string $root, string $directory): void
+    {
+        while ($directory !== $root && File::isDirectory($directory) && File::isEmptyDirectory($directory)) {
+            File::deleteDirectory($directory);
+            $directory = dirname($directory);
+        }
+    }
+
+    /**
+     * File dialogs use `path`; the archive pipeline uses `upload`.
+     *
+     * @param  array<string, list<string>>  $errors
+     * @return array<string, list<string>>
+     */
+    private function remapErrors(array $errors): array
+    {
+        if (isset($errors['upload']) && ! isset($errors['path'])) {
+            $errors['path'] = $errors['upload'];
+            unset($errors['upload']);
+        }
+
+        return $errors;
     }
 
     public function deleteProjectFiles(Project $project): void
@@ -222,7 +716,7 @@ class SiteDeploymentService
                     throw ValidationException::withMessages(['upload' => 'Daftar file ZIP tidak dapat dibaca.']);
                 }
 
-                $rawPath = $stat['name'] ?? '';
+                $rawPath = $stat['name'];
                 $path = str_replace('\\', '/', $rawPath);
                 $isDirectory = str_ends_with($path, '/');
                 if ($isDirectory) {
@@ -262,7 +756,7 @@ class SiteDeploymentService
                 }
 
                 $seen[$key] = true;
-                $size = (int) ($stat['size'] ?? 0);
+                $size = (int) $stat['size'];
                 $totalSize += $size;
 
                 if (count($entries) + 1 > self::MAX_FILES) {
@@ -376,8 +870,53 @@ class SiteDeploymentService
         string $staging,
         string $source,
         ?string $originalName,
+        ?int $expectedVersion = null,
+        ?string $note = null,
     ): Deployment {
         $manifest = $this->manifest($staging);
+        [$manifest, $totalSize] = $this->assertManifestWithinLimits($manifest);
+
+        return $this->commitManifest(
+            project: $project,
+            actor: $actor,
+            staging: $staging,
+            manifest: $manifest,
+            totalSize: $totalSize,
+            source: $source,
+            originalName: $originalName,
+            expectedVersion: $expectedVersion,
+            note: $note,
+        );
+    }
+
+    /**
+     * Commit an already-reserved revision from its staging directory.
+     */
+    private function commitStaging(Deployment $deployment, Project $project, string $staging): Deployment
+    {
+        $manifest = $this->manifest($staging);
+        [$manifest, $totalSize] = $this->assertManifestWithinLimits($manifest);
+
+        return $this->commitManifest(
+            project: $project,
+            actor: null,
+            staging: $staging,
+            manifest: $manifest,
+            totalSize: $totalSize,
+            source: (string) $deployment->source,
+            originalName: $deployment->original_name,
+            expectedVersion: null,
+            note: $deployment->note,
+            reserved: $deployment,
+        );
+    }
+
+    /**
+     * @param  list<array{path: string, mime_type: string, size: int, sha256: string, editable: bool}>  $manifest
+     * @return array{0: list<array{path: string, mime_type: string, size: int, sha256: string, editable: bool}>, 1: int}
+     */
+    private function assertManifestWithinLimits(array $manifest): array
+    {
         $paths = array_map('strtolower', array_column($manifest, 'path'));
         if (! in_array('index.html', $paths, true) && ! in_array('index.htm', $paths, true)) {
             throw ValidationException::withMessages(['upload' => 'Deployment harus memiliki index.html atau index.htm.']);
@@ -389,6 +928,24 @@ class SiteDeploymentService
             throw ValidationException::withMessages(['upload' => 'Deployment melampaui batas 2.000 file atau 50 MB.']);
         }
 
+        return [$manifest, $totalSize];
+    }
+
+    /**
+     * @param  list<array{path: string, mime_type: string, size: int, sha256: string, editable: bool}>  $manifest
+     */
+    private function commitManifest(
+        Project $project,
+        ?User $actor,
+        string $staging,
+        array $manifest,
+        int $totalSize,
+        string $source,
+        ?string $originalName,
+        ?int $expectedVersion,
+        ?string $note,
+        ?Deployment $reserved = null,
+    ): Deployment {
         $finalDirectory = null;
 
         try {
@@ -400,15 +957,28 @@ class SiteDeploymentService
                 $originalName,
                 $manifest,
                 $totalSize,
+                $expectedVersion,
+                $note,
+                $reserved,
                 &$finalDirectory,
             ): Deployment {
-                $deployment = $project->deployments()->create([
-                    'actor_id' => $actor->id,
+                $current = Project::whereKey($project->id)->lockForUpdate()->first();
+                if (! $current instanceof Project) {
+                    abort(404);
+                }
+                if ($expectedVersion !== null && $current->lock_version !== $expectedVersion) {
+                    throw StaleProjectException::forField('base_version');
+                }
+
+                $deployment = $reserved ?? $project->deployments()->create([
+                    'actor_id' => $actor?->id,
                     'source' => $source,
                     'original_name' => $originalName,
                     'file_count' => count($manifest),
                     'total_size' => $totalSize,
+                    'status' => Deployment::STATUS_READY,
                     'published_at' => now(),
+                    'note' => $note,
                 ]);
 
                 $finalDirectory = $this->directory($project, $deployment);
@@ -419,7 +989,27 @@ class SiteDeploymentService
                 }
 
                 $deployment->files()->createMany($manifest);
-                $project->update(['current_deployment_id' => $deployment->id]);
+                $deployment->forceFill([
+                    'file_count' => count($manifest),
+                    'total_size' => $totalSize,
+                    'reserved_size' => 0,
+                    'status' => Deployment::STATUS_READY,
+                    'failure_reason' => null,
+                    'heartbeat_at' => null,
+                ])->save();
+
+                $updated = Project::whereKey($project->id)
+                    ->where('lock_version', $current->lock_version)
+                    ->update([
+                        'working_deployment_id' => $deployment->id,
+                        'lock_version' => $current->lock_version + 1,
+                    ]);
+
+                if ($updated !== 1) {
+                    throw StaleProjectException::forField('base_version');
+                }
+
+                $project->refresh();
 
                 return $deployment->load('files');
             });
@@ -442,13 +1032,20 @@ class SiteDeploymentService
         foreach (File::allFiles($directory) as $file) {
             $relative = str_replace('\\', '/', $file->getRelativePathname());
             $size = $file->getSize();
+            if ($size === false) {
+                throw ValidationException::withMessages(['upload' => "Ukuran file {$relative} tidak dapat dibaca."]);
+            }
             $extension = strtolower($file->getExtension());
+            $hash = hash_file('sha256', $file->getPathname());
+            if ($hash === false) {
+                throw ValidationException::withMessages(['upload' => "File {$relative} tidak dapat dibaca."]);
+            }
 
             $manifest[] = [
                 'path' => $relative,
                 'mime_type' => self::MIME_TYPES[$extension] ?? (File::mimeType($file->getPathname()) ?: 'application/octet-stream'),
                 'size' => $size,
-                'sha256' => hash_file('sha256', $file->getPathname()),
+                'sha256' => $hash,
                 'editable' => $size <= self::MAX_EDIT_BYTES
                     && in_array($extension, self::EDITABLE_EXTENSIONS, true)
                     && $this->isText(File::get($file->getPathname())),
@@ -456,6 +1053,108 @@ class SiteDeploymentService
         }
 
         return $manifest;
+    }
+
+    /**
+     * Copy an existing deployment into a brand new immutable snapshot.
+     *
+     * With `$paths === null` the whole snapshot is copied. Otherwise only the
+     * listed paths are taken from the source and merged over the current
+     * working copy, so restoring one file never discards other work.
+     *
+     * @param  list<string>|null  $paths
+     */
+    public function snapshotDeployment(
+        Project $project,
+        User $actor,
+        Deployment $source,
+        ?array $paths,
+        ?int $expectedVersion,
+        ?string $note = null,
+        string $sourceLabel = 'restore',
+        bool $allowForeignSource = false,
+    ): Deployment {
+        $sourceProject = $source->project;
+        abort_unless($sourceProject instanceof Project, 404);
+        abort_unless($source->isReady(), 404);
+
+        $sameProject = $sourceProject->id === $project->id;
+        abort_unless($sameProject || $allowForeignSource, 404);
+
+        $staging = $this->makeStagingDirectory();
+
+        try {
+            // The bytes always come from the project that owns the snapshot.
+            $from = $this->directory($sourceProject, $source);
+
+            if ($paths === null) {
+                if (! File::copyDirectory($from, $staging)) {
+                    throw ValidationException::withMessages(['restore' => 'Snapshot tidak dapat disiapkan.']);
+                }
+            } else {
+                abort_unless($sameProject, 404);
+
+                $base = $project->workingDeployment;
+                if ($base !== null && ! File::copyDirectory($this->directory($project, $base), $staging)) {
+                    throw ValidationException::withMessages(['restore' => 'Ruang kerja tidak dapat disiapkan.']);
+                }
+
+                foreach ($paths as $path) {
+                    $normalized = ltrim(str_replace('\\', '/', $path), '/');
+                    $this->assertSafeRelativePath($normalized);
+                    $origin = $this->safeAbsolutePath($from, $normalized);
+                    if (! File::isFile($origin)) {
+                        throw ValidationException::withMessages([
+                            'restore' => "File {$normalized} tidak ada pada deployment sumber.",
+                        ]);
+                    }
+
+                    $target = $this->safeAbsolutePath($staging, $normalized);
+                    File::ensureDirectoryExists(dirname($target));
+                    if (! File::copy($origin, $target)) {
+                        throw ValidationException::withMessages(['restore' => "File {$normalized} tidak dapat dipulihkan."]);
+                    }
+                }
+            }
+
+            return $this->publishDirectory(
+                project: $project,
+                actor: $actor,
+                staging: $staging,
+                source: $sourceLabel,
+                originalName: $source->original_name,
+                expectedVersion: $expectedVersion,
+                note: $note,
+            );
+        } catch (\Throwable $exception) {
+            File::deleteDirectory($staging);
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * Publish an already-prepared staging directory.
+     *
+     * Used by flows that build the file set themselves (backup import) instead
+     * of starting from an existing deployment.
+     */
+    public function publishStagedSnapshot(
+        Project $project,
+        User $actor,
+        string $staging,
+        string $source,
+        ?string $originalName,
+        ?string $note = null,
+    ): Deployment {
+        return $this->publishDirectory(
+            project: $project,
+            actor: $actor,
+            staging: $staging,
+            source: $source,
+            originalName: $originalName,
+            note: $note,
+        );
     }
 
     private function isText(string $content): bool
