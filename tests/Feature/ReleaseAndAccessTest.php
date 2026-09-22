@@ -1,0 +1,821 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\ApiToken;
+use App\Models\Project;
+use App\Models\User;
+use App\Services\ProjectAccessService;
+use App\Services\ProjectBackupService;
+use App\Services\ProjectReleaseService;
+use App\Services\ProjectService;
+use App\Services\SiteDeploymentService;
+use App\Services\SiteReadinessService;
+use App\Services\StorageMaintenanceService;
+use App\Services\StorageQuotaService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\File;
+use Illuminate\Validation\ValidationException;
+use Tests\TestCase;
+use ZipArchive;
+
+/**
+ * Covers the release, sharing, quota, and maintenance behaviour added on top of
+ * the core deployment workflow.
+ */
+class ReleaseAndAccessTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private string $testStoragePath;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->testStoragePath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'luncur-release-'.bin2hex(random_bytes(12));
+        File::ensureDirectoryExists($this->testStoragePath);
+        $this->app->useStoragePath($this->testStoragePath);
+        $this->withoutVite();
+    }
+
+    protected function tearDown(): void
+    {
+        File::deleteDirectory($this->testStoragePath);
+
+        parent::tearDown();
+    }
+
+    private function makeProject(User $owner, string $name, string $slug): Project
+    {
+        return app(ProjectService::class)->create($owner, $name, $slug);
+    }
+
+    private function htmlUpload(string $contents): UploadedFile
+    {
+        $path = tempnam(sys_get_temp_dir(), 'luncur-html-');
+        file_put_contents($path, $contents);
+
+        return new UploadedFile($path, 'index.html', 'text/html', UPLOAD_ERR_OK, true);
+    }
+
+    private function zipUpload(array $files): UploadedFile
+    {
+        $path = tempnam(sys_get_temp_dir(), 'luncur-zip-');
+        $zip = new ZipArchive;
+        $zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+
+        foreach ($files as $name => $contents) {
+            $zip->addFromString($name, $contents);
+        }
+
+        $zip->close();
+
+        return new UploadedFile($path, 'site.zip', 'application/zip', UPLOAD_ERR_OK, true);
+    }
+
+    private function publish(Project $project, User $actor): void
+    {
+        $project->refresh();
+
+        app(ProjectReleaseService::class)->publish(
+            project: $project,
+            actor: $actor,
+            deployment: $project->workingDeployment,
+            configuration: ['routing' => 'static', 'not_found' => null],
+            expectedVersion: $project->lock_version,
+        );
+    }
+
+    /**
+     * A release captures the serving configuration, so restoring it restores the
+     * behaviour that belonged to that content.
+     */
+    public function test_a_release_keeps_its_own_serving_configuration(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Routing', 'routing');
+        app(SiteDeploymentService::class)->deployUpload(
+            $project, $owner, $this->zipUpload([
+                'index.html' => '<h1>Home</h1>',
+                'app.js' => 'console.log("spa")',
+            ]),
+        );
+
+        $this->publish($project, $owner);
+        $project->refresh();
+
+        $this->get('/s/routing/unknown-route')->assertNotFound();
+
+        app(ProjectReleaseService::class)->reconfigure(
+            project: $project,
+            actor: $owner,
+            configuration: ['routing' => 'spa', 'not_found' => null],
+            expectedVersion: $project->lock_version,
+        );
+
+        // SPA mode serves the shell for extensionless paths, but never for assets.
+        $this->get('/s/routing/unknown-route')->assertOk()->assertSee('Home');
+        $this->get('/s/routing/missing.js')->assertNotFound();
+        $this->get('/s/routing/')->assertOk()->assertSee('Home');
+    }
+
+    public function test_a_custom_not_found_document_is_served_with_404_status(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Notfound', 'notfound');
+        app(SiteDeploymentService::class)->deployUpload(
+            $project, $owner, $this->zipUpload([
+                'index.html' => '<h1>Home</h1>',
+                '404.html' => '<h1>Tidak ditemukan</h1>',
+            ]),
+        );
+        $this->publish($project, $owner);
+        $project->refresh();
+
+        app(ProjectReleaseService::class)->reconfigure(
+            project: $project,
+            actor: $owner,
+            configuration: ['routing' => 'static', 'not_found' => '404.html'],
+            expectedVersion: $project->lock_version,
+        );
+
+        $this->get('/s/notfound/hilang')->assertNotFound()->assertSee('Tidak ditemukan');
+    }
+
+    public function test_reconfigure_rejects_a_missing_not_found_document(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Bad404', 'bad404');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Home</h1>'));
+        $this->publish($project, $owner);
+        $project->refresh();
+
+        $this->actingAs($owner)
+            ->post(route('projects.configuration', $project), [
+                'routing' => 'static',
+                'not_found' => 'tidak-ada.html',
+                'base_version' => $project->lock_version,
+            ])
+            ->assertSessionHasErrors('configuration');
+    }
+
+    /**
+     * A share is pinned to one deployment, revocable, and never exposes another
+     * revision even when a newer one exists.
+     */
+    public function test_a_share_is_pinned_revocable_and_read_only(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Bagikan', 'bagikan');
+        $first = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Pertama</h1>'));
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Kedua</h1>'));
+
+        $result = app(ProjectAccessService::class)->share(
+            project: $project,
+            actor: $owner,
+            deploymentId: $first->id,
+            label: 'Untuk klien',
+            ttlDays: 7,
+        );
+
+        $url = route('shares.show', $result['token']);
+        $this->get($url)->assertOk()->assertSee('Pertama')->assertDontSee('Kedua');
+        $this->assertSame('active', $result['share']->fresh()->status());
+        $this->assertSame(1, $result['share']->fresh()->access_count);
+
+        app(ProjectAccessService::class)->revokeShare($project, $owner, $result['share']->id);
+
+        $this->get($url)->assertNotFound();
+    }
+
+    public function test_an_expired_share_stops_working(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Kedaluwarsa', 'kedaluwarsa');
+        $deployment = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Hai</h1>'));
+
+        $result = app(ProjectAccessService::class)->share(
+            project: $project,
+            actor: $owner,
+            deploymentId: $deployment->id,
+            label: null,
+            ttlDays: 1,
+        );
+
+        $this->get(route('shares.show', $result['token']))->assertOk();
+
+        $this->travel(2)->days();
+
+        $this->get(route('shares.show', $result['token']))->assertNotFound();
+    }
+
+    public function test_a_share_from_another_project_cannot_be_created(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Satu', 'satu');
+        $other = $this->makeProject($owner, 'Dua', 'dua');
+        $foreign = app(SiteDeploymentService::class)->deployUpload($other, $owner, $this->htmlUpload('<h1>Lain</h1>'));
+
+        $this->actingAs($owner)
+            ->post(route('shares.store', $project), ['deployment_id' => $foreign->id])
+            ->assertSessionHasErrors('deployment');
+    }
+
+    /**
+     * A domain is only active after its TXT record is observed; guessing cannot
+     * activate it.
+     */
+    public function test_a_domain_needs_an_observed_verification_record(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Domain', 'domain');
+
+        $domain = app(ProjectAccessService::class)->addDomain($project, $owner, 'contoh.test');
+        $expected = $domain->verificationRecord()['value'];
+
+        $this->assertSame('pending', $domain->status);
+        $this->assertNull(app(ProjectAccessService::class)->resolveHost('contoh.test'));
+
+        try {
+            app(ProjectAccessService::class)->verifyDomain($project, $owner, $domain->id, ['luncur-verify=salah']);
+            $this->fail('Verification should reject a wrong record.');
+        } catch (ValidationException) {
+            // expected
+        }
+
+        $verified = app(ProjectAccessService::class)->verifyDomain($project, $owner, $domain->id, [$expected]);
+        $this->assertSame('verified', $verified->status);
+    }
+
+    public function test_a_duplicate_domain_is_rejected_across_projects(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Satu', 'satu');
+        $other = $this->makeProject($owner, 'Dua', 'dua');
+
+        app(ProjectAccessService::class)->addDomain($project, $owner, 'sama.test');
+
+        $this->actingAs($owner)
+            ->post(route('domains.store', $other), ['host' => 'sama.test'])
+            ->assertSessionHasErrors('host');
+    }
+
+    /**
+     * A token is scoped, revocable, and cannot deploy after revocation.
+     */
+    public function test_an_api_token_is_scoped_and_revocable(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'API', 'api-project');
+        $project->refresh();
+
+        $result = app(ProjectAccessService::class)->createToken(
+            user: $owner,
+            project: $project,
+            name: 'CI',
+            scopes: [ApiToken::SCOPE_DEPLOY],
+            ttlDays: 30,
+        );
+
+        $plaintext = $result['plaintext'];
+        $this->assertStringStartsWith('lnc_', $plaintext);
+        $this->assertDatabaseMissing('api_tokens', ['token_hash' => $plaintext]);
+
+        // Read scope is absent, so the read endpoint must refuse.
+        $this->withHeader('Authorization', 'Bearer '.$plaintext)
+            ->getJson('/api/projects/'.$project->id)
+            ->assertForbidden();
+
+        $this->withHeader('Authorization', 'Bearer '.$plaintext)
+            ->postJson('/api/projects/'.$project->id.'/deployments', [
+                'upload' => $this->htmlUpload('<h1>Dari CI</h1>'),
+                'idempotency_key' => 'build-1',
+            ])
+            ->assertCreated();
+
+        $project->refresh();
+        $this->assertSame(1, $project->deployments()->count());
+
+        // The same key with the same payload replays instead of duplicating.
+        $this->withHeader('Authorization', 'Bearer '.$plaintext)
+            ->postJson('/api/projects/'.$project->id.'/deployments', [
+                'upload' => $this->htmlUpload('<h1>Dari CI</h1>'),
+                'idempotency_key' => 'build-1',
+            ])
+            ->assertOk();
+
+        $this->assertSame(1, $project->deployments()->count());
+
+        app(ProjectAccessService::class)->revokeToken($owner, $result['token']->id);
+
+        $this->withHeader('Authorization', 'Bearer '.$plaintext)
+            ->postJson('/api/projects/'.$project->id.'/deployments', [
+                'upload' => $this->htmlUpload('<h1>Setelah cabut</h1>'),
+            ])
+            ->assertUnauthorized();
+    }
+
+    public function test_a_token_scoped_to_another_project_cannot_deploy_here(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Satu', 'satu');
+        $other = $this->makeProject($owner, 'Dua', 'dua');
+
+        $result = app(ProjectAccessService::class)->createToken(
+            user: $owner,
+            project: $other,
+            name: 'Lain',
+            scopes: [ApiToken::SCOPE_DEPLOY],
+            ttlDays: null,
+        );
+
+        $this->withHeader('Authorization', 'Bearer '.$result['plaintext'])
+            ->postJson('/api/projects/'.$project->id.'/deployments', [
+                'upload' => $this->htmlUpload('<h1>Bukan haknya</h1>'),
+            ])
+            ->assertForbidden();
+    }
+
+    public function test_a_missing_or_invalid_token_is_rejected(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Tanpa', 'tanpa');
+
+        $this->getJson('/api/projects/'.$project->id)->assertUnauthorized();
+        $this->withHeader('Authorization', 'Bearer lnc_tidakada')
+            ->getJson('/api/projects/'.$project->id)
+            ->assertUnauthorized();
+    }
+
+    /**
+     * A portable backup round-trips content and never restores ownership,
+     * tokens, or share links.
+     */
+    public function test_a_backup_round_trips_content_without_credentials(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Cadangan', 'cadangan');
+        $deployment = app(SiteDeploymentService::class)->deployUpload(
+            $project, $owner, $this->zipUpload([
+                'index.html' => '<h1>Isi asli</h1>',
+                'assets/logo.svg' => '<svg xmlns="http://www.w3.org/2000/svg"/>',
+                'catatan.txt' => '',
+            ]),
+        );
+
+        app(ProjectAccessService::class)->createToken(
+            user: $owner,
+            project: $project,
+            name: 'Jangan ikut',
+            scopes: [ApiToken::SCOPE_DEPLOY],
+            ttlDays: null,
+        );
+
+        $archive = app(ProjectBackupService::class)->export($project, $deployment);
+        $this->assertFileExists($archive);
+
+        $importer = User::factory()->create();
+        $imported = app(ProjectBackupService::class)->import(
+            $importer,
+            new UploadedFile($archive, 'backup.zip', 'application/zip', UPLOAD_ERR_OK, true),
+        );
+
+        $this->assertSame($importer->id, $imported->user_id);
+        $this->assertNull($imported->published_release_id);
+        $this->assertSame(
+            '<h1>Isi asli</h1>',
+            File::get(app(SiteDeploymentService::class)->directory($imported, $imported->workingDeployment).'/index.html'),
+        );
+        $this->assertSame(0, $imported->previewShares()->count());
+        $this->assertSame(0, $importer->apiTokens()->count());
+
+        File::delete($archive);
+    }
+
+    public function test_a_backup_with_a_tampered_manifest_is_rejected(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Rusak', 'rusak');
+        $deployment = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Asli</h1>'));
+        $archive = app(ProjectBackupService::class)->export($project, $deployment);
+
+        $tampered = tempnam(sys_get_temp_dir(), 'luncur-tamper-');
+        $zip = new ZipArchive;
+        $zip->open($archive);
+        $manifest = json_decode($zip->getFromName('luncur-backup.json'), true);
+        $manifest['files'][0]['sha256'] = str_repeat('0', 64);
+        $zip->addFromString('luncur-backup.json', json_encode($manifest));
+        $zip->close();
+        File::copy($archive, $tampered);
+
+        $this->expectException(ValidationException::class);
+        app(ProjectBackupService::class)->import(
+            User::factory()->create(),
+            new UploadedFile($tampered, 'tampered.zip', 'application/zip', UPLOAD_ERR_OK, true),
+        );
+    }
+
+    /**
+     * Quota accounting covers every revision, and a project in the trash still
+     * counts until it is purged.
+     */
+    public function test_quota_counts_all_revisions_and_trashed_projects(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Kuota', 'kuota');
+        $first = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Satu</h1>'));
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Dua</h1>'));
+
+        $quota = app(StorageQuotaService::class);
+        $expected = (int) $project->deployments()->sum('total_size');
+        $this->assertSame($expected, $quota->used($owner));
+        $this->assertGreaterThan((int) $first->total_size, $quota->used($owner));
+
+        $project->delete();
+        $this->assertSame($expected, $quota->used($owner));
+
+        app(ProjectService::class)->purge($project);
+        $this->assertSame(0, $quota->used($owner));
+    }
+
+    public function test_quota_refuses_work_that_would_exceed_the_limit(): void
+    {
+        config(['luncur.account_storage_bytes' => 10]);
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Sempit', 'sempit');
+
+        $this->actingAs($owner)
+            ->post(route('deployments.store', $project), [
+                'upload' => $this->htmlUpload('<h1>Terlalu besar</h1>'),
+            ])
+            ->assertSessionHasErrors('upload');
+    }
+
+    /**
+     * Retention proposes candidates and protects anything still referenced.
+     */
+    public function test_retention_protects_referenced_deployments(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Retensi', 'retensi');
+        $service = app(SiteDeploymentService::class);
+        $first = $service->deployUpload($project, $owner, $this->htmlUpload('<h1>Satu</h1>'));
+        $this->publish($project, $owner);
+        $second = $service->deployUpload($project, $owner, $this->htmlUpload('<h1>Dua</h1>'));
+
+        $plan = app(StorageMaintenanceService::class)->retentionPlan($project->refresh(), 5);
+
+        $this->assertSame([], $plan['candidates']);
+        $this->assertSame(0, $plan['reclaimable']);
+        $this->assertGreaterThanOrEqual(2, $plan['protected']);
+        $this->assertTrue($project->deployments()->whereKey($first->id)->exists());
+        $this->assertTrue($project->deployments()->whereKey($second->id)->exists());
+    }
+
+    public function test_prune_only_removes_unreferenced_staging(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Prune', 'prune');
+        $deployment = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Ada</h1>'));
+
+        $staging = storage_path('app/private/staging/'.str_repeat('a', 26));
+        File::ensureDirectoryExists($staging);
+        touch($staging, time() - 7200);
+
+        $result = app(StorageMaintenanceService::class)->prune(3600);
+
+        $this->assertSame(1, $result['removed']);
+        $this->assertDirectoryDoesNotExist($staging);
+        $this->assertDirectoryExists(app(SiteDeploymentService::class)->directory($project, $deployment));
+    }
+
+    public function test_a_suspended_project_stops_being_served_but_keeps_its_files(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Tangguh', 'tangguh');
+        $deployment = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Hidup</h1>'));
+        $this->publish($project, $owner);
+        $project->refresh();
+
+        $this->get('/s/tangguh/')->assertOk();
+
+        app(ProjectReleaseService::class)->suspend($project, $owner, 'Dilaporkan menyalahi aturan.');
+        $project->refresh();
+
+        $this->get('/s/tangguh/')->assertNotFound();
+        $this->assertDirectoryExists(app(SiteDeploymentService::class)->directory($project, $deployment));
+        $this->assertFalse($project->isPublished());
+
+        app(ProjectReleaseService::class)->resume($project, $owner);
+        $this->get('/s/tangguh/')->assertOk()->assertSee('Hidup');
+    }
+
+    public function test_operator_routes_require_an_allowlisted_email(): void
+    {
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+
+        $owner = User::factory()->create();
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+        $project = $this->makeProject($owner, 'Operator', 'operator');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Isi</h1>'));
+
+        $this->actingAs($owner)->get(route('operator.index'))->assertForbidden();
+        $this->actingAs($operator)->get(route('operator.index'))->assertOk();
+
+        $this->actingAs($operator)
+            ->post(route('operator.suspend', $project), ['reason' => 'Uji coba'])
+            ->assertRedirect();
+
+        $this->assertNotNull($project->fresh()->suspended_at);
+        $this->assertDatabaseHas('activity_events', ['action' => 'suspend', 'project_id' => $project->id]);
+    }
+
+    /**
+     * Duplicating a project copies content but keeps the two projects
+     * independent.
+     */
+    public function test_duplicating_a_project_copies_content_independently(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Asal', 'asal');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Asal</h1>'));
+
+        $copy = app(ProjectService::class)->duplicate($project, $owner, 'Salinan');
+
+        $this->assertNotSame($project->id, $copy->id);
+        $this->assertNotSame($project->slug, $copy->slug);
+        $this->assertNull($copy->published_release_id);
+        $this->assertSame(
+            '<h1>Asal</h1>',
+            File::get(app(SiteDeploymentService::class)->directory($copy, $copy->workingDeployment).'/index.html'),
+        );
+
+        // Editing the copy leaves the original alone.
+        $copyFile = $copy->workingDeployment->files->firstWhere('path', 'index.html');
+        $this->actingAs($owner)->put(route('files.update', [$copy, $copyFile]), [
+            'content' => '<h1>Salinan</h1>',
+            'base_version' => $copy->fresh()->lock_version,
+        ])->assertRedirect();
+
+        $this->assertSame(
+            '<h1>Asal</h1>',
+            File::get(app(SiteDeploymentService::class)->directory($project->refresh(), $project->workingDeployment).'/index.html'),
+        );
+    }
+
+    /**
+     * A slug change keeps the old address reserved and never hands it to
+     * another project.
+     */
+    public function test_changing_a_slug_reserves_the_previous_address(): void
+    {
+        $owner = User::factory()->create();
+        $other = User::factory()->create();
+        $project = $this->makeProject($owner, 'Alamat', 'alamat-lama');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Isi</h1>'));
+        $this->publish($project, $owner);
+        $project->refresh();
+
+        $this->actingAs($owner)
+            ->patch(route('projects.update', $project), [
+                'slug' => 'alamat-baru',
+                'base_version' => $project->lock_version,
+            ])
+            ->assertRedirect();
+
+        $this->get('/s/alamat-baru/')->assertOk()->assertSee('Isi');
+        $this->get('/s/alamat-lama/')->assertNotFound();
+
+        // Another account cannot claim the released address.
+        $this->actingAs($other)
+            ->post(route('projects.store'), [
+                'name' => 'Perebut',
+                'slug' => 'alamat-lama',
+                'upload' => $this->htmlUpload('<h1>Curi</h1>'),
+            ])
+            ->assertSessionHasErrors('slug');
+    }
+
+    public function test_reserved_system_slugs_are_rejected(): void
+    {
+        $owner = User::factory()->create();
+
+        $this->actingAs($owner)
+            ->post(route('projects.store'), [
+                'name' => 'Sistem',
+                'slug' => 'dashboard',
+                'upload' => $this->htmlUpload('<h1>X</h1>'),
+            ])
+            ->assertSessionHasErrors('slug');
+    }
+
+    /**
+     * A file ID from another revision is not actionable.
+     */
+    public function test_a_file_from_an_older_revision_cannot_be_renamed(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Revisi', 'revisi');
+        $service = app(SiteDeploymentService::class);
+        $first = $service->deployUpload($project, $owner, $this->htmlUpload('<h1>Satu</h1>'));
+        $service->deployUpload($project, $owner, $this->htmlUpload('<h1>Dua</h1>'));
+        $staleFile = $first->files->firstWhere('path', 'index.html');
+
+        $this->actingAs($owner)
+            ->patch(route('files.rename', [$project, $staleFile]), [
+                'path' => 'lain.html',
+                'base_version' => $project->fresh()->lock_version,
+            ])
+            ->assertNotFound();
+    }
+
+    /**
+     * A batch operation is all-or-nothing: one bad path leaves the revision
+     * untouched.
+     */
+    public function test_a_batch_with_one_invalid_path_changes_nothing(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Batch', 'batch');
+        app(SiteDeploymentService::class)->deployUpload(
+            $project, $owner, $this->zipUpload([
+                'index.html' => '<h1>Home</h1>',
+                'a.txt' => 'a',
+                'b.txt' => 'b',
+            ]),
+        );
+        $before = $project->fresh()->working_deployment_id;
+
+        $this->actingAs($owner)
+            ->post(route('files.batch', $project), [
+                'base_version' => $project->fresh()->lock_version,
+                'operations' => [
+                    ['type' => 'delete', 'path' => 'a.txt'],
+                    ['type' => 'delete', 'path' => 'tidak-ada.txt'],
+                ],
+            ])
+            ->assertSessionHasErrors('path');
+
+        $this->assertSame($before, $project->fresh()->working_deployment_id);
+        $this->assertSame(1, $project->deployments()->count());
+    }
+
+    public function test_batch_update_saves_several_files_as_one_revision(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'BatchEdit', 'batch-edit');
+        app(SiteDeploymentService::class)->deployUpload(
+            $project, $owner, $this->zipUpload([
+                'index.html' => '<h1>Home</h1>',
+                'a.txt' => 'a',
+                'b.txt' => 'b',
+            ]),
+        );
+
+        $this->actingAs($owner)
+            ->post(route('files.batch-update', $project), [
+                'base_version' => $project->fresh()->lock_version,
+                'files' => [
+                    ['path' => 'a.txt', 'content' => 'baru-a'],
+                    ['path' => 'b.txt', 'content' => 'baru-b'],
+                ],
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        $project->refresh();
+        $this->assertSame(2, $project->deployments()->count());
+        $directory = app(SiteDeploymentService::class)->directory($project, $project->workingDeployment);
+        $this->assertSame('baru-a', File::get($directory.'/a.txt'));
+        $this->assertSame('baru-b', File::get($directory.'/b.txt'));
+    }
+
+    public function test_binary_assets_can_be_added_without_entering_the_editor(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Aset', 'aset');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Home</h1>'));
+
+        $binary = tempnam(sys_get_temp_dir(), 'luncur-bin-');
+        file_put_contents($binary, "\x89PNG\r\n\x1a\n\x00binary");
+
+        $this->actingAs($owner)
+            ->post(route('files.assets', $project), [
+                'base_version' => $project->fresh()->lock_version,
+                'directory' => 'images',
+                'assets' => [new UploadedFile($binary, 'logo.png', 'image/png', UPLOAD_ERR_OK, true)],
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        $project->refresh();
+        $file = $project->workingDeployment->files->firstWhere('path', 'images/logo.png');
+
+        $this->assertNotNull($file);
+        $this->assertFalse($file->editable);
+        $this->assertSame(
+            "\x89PNG\r\n\x1a\n\x00binary",
+            File::get(app(SiteDeploymentService::class)->directory($project, $project->workingDeployment).'/images/logo.png'),
+        );
+    }
+
+    /**
+     * Readiness separates blockers from advice and never claims to understand
+     * runtime JavaScript.
+     */
+    public function test_readiness_reports_blockers_and_warnings(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Siap', 'siap');
+        app(SiteDeploymentService::class)->deployUpload(
+            $project, $owner, $this->zipUpload([
+                'index.html' => '<link href="hilang.css" rel="stylesheet"><h1>Hai</h1>',
+                'proses.php' => '<?php echo "halo";',
+            ]),
+        );
+
+        $report = app(SiteReadinessService::class)->report($project->fresh()->workingDeployment);
+
+        $this->assertFalse($report['ready']);
+        $this->assertNotEmpty($report['blockers']);
+        $this->assertStringContainsString('proses.php', implode(' ', $report['blockers']));
+        $this->assertStringContainsString('hilang.css', implode(' ', $report['warnings']));
+        $this->assertSame('index.html', $report['entry']);
+    }
+
+    public function test_readiness_is_clean_for_a_simple_static_site(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Bersih', 'bersih');
+        app(SiteDeploymentService::class)->deployUpload(
+            $project, $owner, $this->zipUpload([
+                'index.html' => '<link href="assets/site.css" rel="stylesheet"><h1>Hai</h1>',
+                'assets/site.css' => 'body{color:red}',
+            ]),
+        );
+
+        $report = app(SiteReadinessService::class)->report($project->fresh()->workingDeployment);
+
+        $this->assertTrue($report['ready']);
+        $this->assertSame([], $report['blockers']);
+        $this->assertSame([], $report['warnings']);
+    }
+
+    /**
+     * A versioned asset URL is reachable for a published revision, but a
+     * guessed deployment ID from an unpublished draft is not.
+     */
+    public function test_versioned_asset_urls_do_not_leak_unpublished_revisions(): void
+    {
+        $owner = User::factory()->create();
+        $intruder = User::factory()->create();
+        $project = $this->makeProject($owner, 'Versi', 'versi');
+        $published = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Publik</h1>'));
+        $this->publish($project, $owner);
+        $draft = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Draf rahasia</h1>'));
+
+        $this->get('/v/'.$project->id.'/'.$published->id.'/index.html')->assertOk()->assertSee('Publik');
+        $this->get('/v/'.$project->id.'/'.$draft->id.'/index.html')->assertNotFound();
+
+        $this->actingAs($intruder)
+            ->get('/v/'.$project->id.'/'.$draft->id.'/index.html')
+            ->assertNotFound();
+
+        // The owner may preview their own unpublished revision.
+        $this->actingAs($owner)
+            ->get('/v/'.$project->id.'/'.$draft->id.'/index.html')
+            ->assertOk()
+            ->assertSee('Draf rahasia');
+    }
+
+    public function test_a_trashed_project_stops_being_served(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Sampah', 'sampah');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Hidup</h1>'));
+        $this->publish($project, $owner);
+        $this->get('/s/sampah/')->assertOk();
+
+        $this->actingAs($owner)->delete(route('projects.destroy', $project))->assertRedirect('/dashboard');
+
+        $this->get('/s/sampah/')->assertNotFound();
+
+        $this->actingAs($owner)->post(route('projects.restore', $project))->assertRedirect();
+        $this->get('/s/sampah/')->assertOk()->assertSee('Hidup');
+    }
+
+    public function test_other_users_cannot_reach_operator_or_storage_of_another_account(): void
+    {
+        $owner = User::factory()->create();
+        $intruder = User::factory()->create();
+        $project = $this->makeProject($owner, 'Pribadi', 'pribadi');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Pribadi</h1>'));
+
+        $this->actingAs($intruder)->get(route('projects.show', $project))->assertForbidden();
+        $this->actingAs($intruder)->post(route('shares.store', $project), ['deployment_id' => 'x'])->assertForbidden();
+        $this->actingAs($intruder)->get(route('deployments.backup', [$project, $project->working_deployment_id]))->assertForbidden();
+        $this->actingAs($intruder)->post(route('storage.projects.purge', $project))->assertForbidden();
+    }
+}
