@@ -1,0 +1,259 @@
+<?php
+
+namespace App\Services;
+
+use App\Exceptions\StaleProjectException;
+use App\Models\ActivityEvent;
+use App\Models\Deployment;
+use App\Models\Project;
+use App\Models\Release;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Owns the published side of a project: which immutable release is served,
+ * the serving configuration captured with it, and the audit trail around it.
+ *
+ * Publication never mutates files. It moves a pointer under an optimistic
+ * version check so a stale tab cannot silently overwrite newer work.
+ */
+class ProjectReleaseService
+{
+    public function __construct(private SiteDeploymentService $deployments) {}
+
+    /**
+     * @param  array{routing?: string, not_found?: string|null}  $configuration
+     */
+    public function publish(
+        Project $project,
+        User $actor,
+        Deployment $deployment,
+        array $configuration,
+        ?int $expectedVersion,
+        ?string $note = null,
+        string $action = 'publish',
+    ): Release {
+        abort_unless($deployment->project_id === $project->id, 404);
+
+        // A revision is created before its files exist, so publishing one that
+        // is still processing — or that failed — would release an empty site.
+        if (! $deployment->isReady()) {
+            throw ValidationException::withMessages([
+                'deployment_id' => $deployment->isFailed()
+                    ? 'Revisi ini gagal disiapkan, jadi tidak bisa dipublikasikan.'
+                    : 'Revisi ini masih disiapkan. Tunggu sampai selesai.',
+            ]);
+        }
+
+        $normalized = $this->normalizeConfiguration($configuration, $deployment);
+
+        return DB::transaction(function () use ($project, $actor, $deployment, $normalized, $expectedVersion, $note, $action): Release {
+            $current = $this->lockProject($project, $expectedVersion);
+
+            $release = $project->releases()->create([
+                'deployment_id' => $deployment->id,
+                'actor_id' => $actor->id,
+                'configuration' => $normalized,
+                'action' => $action,
+                'note' => $note,
+            ]);
+
+            $this->applyPointer($project, $current->lock_version, [
+                'published_release_id' => $release->id,
+            ]);
+
+            $this->record($project, $actor, $action, [
+                'release_id' => $release->id,
+                'deployment_id' => $deployment->id,
+                'file_count' => $deployment->file_count,
+                'total_size' => $deployment->total_size,
+            ]);
+
+            return $release;
+        });
+    }
+
+    public function unpublish(Project $project, User $actor, ?int $expectedVersion): void
+    {
+        DB::transaction(function () use ($project, $actor, $expectedVersion): void {
+            $current = $this->lockProject($project, $expectedVersion);
+
+            if ($current->published_release_id === null) {
+                throw ValidationException::withMessages([
+                    'publish' => 'Website ini belum memiliki rilis publik.',
+                ]);
+            }
+
+            $this->applyPointer($project, $current->lock_version, [
+                'published_release_id' => null,
+            ]);
+
+            $this->record($project, $actor, 'unpublish', [
+                'release_id' => $current->published_release_id,
+            ]);
+        });
+    }
+
+    /**
+     * Change serving configuration by publishing a new release that points at
+     * the currently published deployment. Existing releases stay untouched.
+     *
+     * @param  array{routing?: string, not_found?: string|null}  $configuration
+     */
+    public function reconfigure(Project $project, User $actor, array $configuration, ?int $expectedVersion): Release
+    {
+        $release = $project->publishedRelease;
+        if ($release === null) {
+            throw ValidationException::withMessages([
+                'configuration' => 'Publikasikan website terlebih dahulu sebelum mengubah pengaturan rilis.',
+            ]);
+        }
+
+        return $this->publish(
+            project: $project,
+            actor: $actor,
+            deployment: $release->deployment,
+            configuration: $configuration,
+            expectedVersion: $expectedVersion,
+            action: 'reconfigure',
+        );
+    }
+
+    /**
+     * Copy a historical deployment back into the working space as a new
+     * immutable snapshot. Never touches the published release.
+     *
+     * @param  list<string>|null  $paths  null restores the whole snapshot
+     */
+    public function restoreToWorking(
+        Project $project,
+        User $actor,
+        Deployment $source,
+        ?array $paths,
+        ?int $expectedVersion,
+    ): Deployment {
+        abort_unless($source->project_id === $project->id, 404);
+
+        $deployment = $this->deployments->snapshotDeployment(
+            project: $project,
+            actor: $actor,
+            source: $source,
+            paths: $paths,
+            expectedVersion: $expectedVersion,
+            note: $paths === null
+                ? 'Memulihkan snapshot lengkap ke ruang kerja.'
+                : 'Memulihkan file terpilih ke ruang kerja.',
+            sourceLabel: 'restore',
+        );
+
+        $this->record($project, $actor, $paths === null ? 'restore_snapshot' : 'restore_files', [
+            'from_deployment_id' => $source->id,
+            'deployment_id' => $deployment->id,
+            'paths' => $paths,
+        ]);
+
+        return $deployment;
+    }
+
+    public function suspend(Project $project, User $actor, string $reason): void
+    {
+        $project->forceFill([
+            'suspended_at' => now(),
+            'suspension_reason' => $reason,
+            'lock_version' => $project->lock_version + 1,
+        ])->save();
+
+        $this->record($project, $actor, 'suspend', ['reason' => $reason]);
+    }
+
+    public function resume(Project $project, User $actor): void
+    {
+        $project->forceFill([
+            'suspended_at' => null,
+            'suspension_reason' => null,
+            'lock_version' => $project->lock_version + 1,
+        ])->save();
+
+        $this->record($project, $actor, 'resume', []);
+    }
+
+    /**
+     * @param  array{routing?: string, not_found?: string|null}  $configuration
+     * @return array{routing: string, not_found: string|null}
+     */
+    private function normalizeConfiguration(array $configuration, Deployment $deployment): array
+    {
+        $routing = $configuration['routing'] ?? 'static';
+        $notFound = $configuration['not_found'] ?? null;
+
+        if ($routing === 'spa') {
+            $routing = 'spa';
+        } elseif ($routing === 'static') {
+            $routing = 'static';
+        } else {
+            throw ValidationException::withMessages([
+                'configuration' => 'Mode routing hanya mendukung static atau spa.',
+            ]);
+        }
+
+        if (is_string($notFound) && $notFound !== '') {
+            $normalized = ltrim(str_replace('\\', '/', $notFound), '/');
+            $exists = $deployment->files()->where('path', $normalized)->exists();
+            if (! $exists) {
+                throw ValidationException::withMessages([
+                    'configuration' => "Halaman 404 {$normalized} tidak ada pada deployment ini.",
+                ]);
+            }
+
+            $notFound = $normalized;
+        } else {
+            $notFound = null;
+        }
+
+        return ['routing' => $routing, 'not_found' => $notFound];
+    }
+
+    private function lockProject(Project $project, ?int $expectedVersion): Project
+    {
+        $current = Project::whereKey($project->id)->lockForUpdate()->first();
+        if (! $current instanceof Project) {
+            abort(404);
+        }
+
+        if ($expectedVersion !== null && $current->lock_version !== $expectedVersion) {
+            throw StaleProjectException::forField('base_version');
+        }
+
+        return $current;
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    private function applyPointer(Project $project, int $version, array $attributes): void
+    {
+        $updated = Project::whereKey($project->id)
+            ->where('lock_version', $version)
+            ->update([...$attributes, 'lock_version' => $version + 1]);
+
+        if ($updated !== 1) {
+            throw StaleProjectException::forField('base_version');
+        }
+
+        $project->refresh();
+    }
+
+    /**
+     * @param  array<string, mixed>  $details
+     */
+    private function record(Project $project, User $actor, string $action, array $details): void
+    {
+        ActivityEvent::create([
+            'project_id' => $project->id,
+            'actor_id' => $actor->id,
+            'action' => $action,
+            'details' => $details,
+        ]);
+    }
+}
