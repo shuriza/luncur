@@ -178,6 +178,14 @@ class ProjectAccessService
 
         $project = Project::find($domain->project_id);
 
+        // An unverified host must not serve anything: otherwise claiming any
+        // hostname would be enough to publish there, and the DNS proof the
+        // whole flow exists to obtain would be decorative. A verified domain is
+        // served; `active` additionally means a certificate has been issued.
+        if (! $domain->isServed()) {
+            return null;
+        }
+
         return $project instanceof Project && $project->isPubliclyServable() ? $project : null;
     }
 

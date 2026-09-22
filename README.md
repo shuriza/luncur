@@ -48,6 +48,10 @@ dipulihkan.
 dokumen 404 kustom disimpan bersama rilis. Mengubah pengaturan tidak mengubah
 website yang sedang tayang sampai Anda mempublikasikan ulang.
 
+Mempublikasikan ulang tanpa menyebut routing akan **mewarisi** pengaturan rilis
+yang sedang aktif, bukan mengembalikannya ke `static`. Sebuah `not_found` hanya
+disalin bila file itu memang ada pada revisi yang dipublikasikan.
+
 **Versi monotonik menolak tab basi.** Setiap mutasi mengirim `base_version`.
 Bila proyek sudah bergerak sejak halaman itu dimuat, permintaan ditolak dengan
 kesalahan `base_version` alih-alih menimpa pekerjaan yang lebih baru.
@@ -163,6 +167,11 @@ menjalankan skrip build apa pun: pipeline membangun situs di runner-nya sendiri
 lalu mengirim hasilnya. Contoh workflow lengkap ada di
 [`.github/workflows/deploy-example.yml`](.github/workflows/deploy-example.yml).
 
+Kuncinya bersifat per proyek, jadi satu pipeline yang men-deploy beberapa situs
+boleh memakai `$GITHUB_RUN_ID` yang sama di semuanya. Untuk unggahan, sidik jari
+yang dibandingkan adalah isi arsip, bukan namanya: mengirim ulang kunci yang
+sama dengan arsip yang **berbeda** ditolak sebagai benturan, bukan diputar ulang.
+
 ---
 
 ## Batas dan keamanan
@@ -177,6 +186,11 @@ lalu mengirim hasilnya. Contoh workflow lengkap ada di
 | Ukuran satu file yang dapat disunting | 2 MB                |
 | Total aset sekali unggah              | 15 MB               |
 | Kuota penyimpanan per akun            | 1 GB (dapat diubah) |
+
+Kuota ditegakkan pada **setiap** jalur yang menghasilkan revisi — unggahan,
+editor, tambah/ubah nama/hapus file, unggah aset, dan pemulihan snapshot — di
+dalam transaksi yang sama, dengan baris akun dikunci lebih dulu. Ruang yang
+sudah dipesan sebuah unggahan tidak dihitung dua kali.
 
 **Yang ditolak:** path traversal, symlink, alternate data stream NTFS, benturan
 nama yang tidak peka huruf besar-kecil, nama perangkat Windows (`CON`, `LPT1`),
@@ -201,6 +215,10 @@ bergantung pada `allow-same-origin`, itu bukan konfigurasi yang didukung.
 sendiri. Nilai yang Anda ketik di formulir tidak membuktikan apa pun — Anda bisa
 membacanya dari halaman yang sama. Bila server tidak dapat menjalankan pencarian
 DNS, verifikasi ditolak dengan alasan yang jelas, bukan dianggap berhasil.
+
+Selama statusnya masih `pending` atau `failed`, host itu **belum melayani apa
+pun**. Sebelum diverifikasi, mengklaim sebuah hostname tidak sama dengan
+memilikinya.
 
 **Rahasia.** Hanya hash token API dan token berbagi yang disimpan; nilai
 plaintext ditampilkan sekali. Penghapusan proyek bersifat dua tahap: sampah
