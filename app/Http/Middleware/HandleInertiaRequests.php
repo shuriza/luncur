@@ -43,6 +43,10 @@ class HandleInertiaRequests extends Middleware
             ],
             'flash' => [
                 'success' => fn () => $request->session()->get('success'),
+                // Several controllers report a refusal with `error`; without it
+                // shared here, the message is written to the session and never
+                // shown, so the action looks like it silently did nothing.
+                'error' => fn () => $request->session()->get('error'),
                 'shareUrl' => fn () => $request->session()->get('shareUrl'),
             ],
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
