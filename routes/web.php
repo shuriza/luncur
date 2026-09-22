@@ -1,40 +1,122 @@
 <?php
 
+use App\Http\Controllers\ActivityController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\DeploymentController;
 use App\Http\Controllers\DeploymentFileController;
+use App\Http\Controllers\OperatorController;
+use App\Http\Controllers\ProjectBackupController;
+use App\Http\Controllers\ProjectConfigurationController;
 use App\Http\Controllers\ProjectController;
+use App\Http\Controllers\ProjectDomainController;
+use App\Http\Controllers\ProjectPreviewShareController;
 use App\Http\Controllers\SiteController;
+use App\Http\Controllers\StorageController;
+use App\Http\Controllers\TrashController;
 use Illuminate\Support\Facades\Route;
 
 Route::inertia('/', 'welcome')->name('home');
 
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('dashboard', DashboardController::class)->name('dashboard');
-    Route::post('projects', [ProjectController::class, 'store'])->name('projects.store');
+    Route::get('activity', ActivityController::class)->name('activity.index');
+    Route::get('storage', [StorageController::class, 'index'])->name('storage.index');
+    Route::post('storage/prune', [StorageController::class, 'prune'])->name('storage.prune');
+    Route::post('storage/inspect', [StorageController::class, 'inspect'])->name('storage.inspect');
+    Route::post('storage/projects/{project}/purge', [StorageController::class, 'purgeProject'])
+        ->name('storage.projects.purge');
+
+    Route::get('operator', [OperatorController::class, 'index'])->name('operator.index');
+    Route::post('operator/projects/{project}/suspend', [OperatorController::class, 'suspend'])
+        ->name('operator.suspend');
+    Route::post('operator/projects/{project}/resume', [OperatorController::class, 'resume'])
+        ->name('operator.resume');
+    Route::delete('operator/projects/{project}', [OperatorController::class, 'purgeProject'])
+        ->name('operator.purge');
+
+    Route::post('backups/import', [ProjectBackupController::class, 'import'])->name('backups.import');
+
+    Route::post('projects', [ProjectController::class, 'store'])
+        ->middleware('throttle:project-creation')
+        ->name('projects.store');
     Route::get('projects/{project}', [ProjectController::class, 'show'])->name('projects.show');
     Route::patch('projects/{project}', [ProjectController::class, 'update'])->name('projects.update');
     Route::delete('projects/{project}', [ProjectController::class, 'destroy'])->name('projects.destroy');
-    Route::post('projects/{project}/deployments', [DeploymentController::class, 'store'])->name('deployments.store');
+    Route::post('projects/{project}/duplicate', [ProjectController::class, 'duplicate'])->name('projects.duplicate');
+
+    Route::post('projects/{project}/deployments', [DeploymentController::class, 'store'])
+        ->middleware('throttle:deployments')
+        ->name('deployments.store');
+    Route::post('projects/{project}/deployments/{deployment}/publish', [DeploymentController::class, 'publish'])
+        ->name('deployments.publish');
+    Route::post('projects/{project}/deployments/{deployment}/restore', [DeploymentController::class, 'restore'])
+        ->name('deployments.restore');
+    Route::post('projects/{project}/unpublish', [DeploymentController::class, 'unpublish'])
+        ->name('deployments.unpublish');
+    Route::post('projects/{project}/configuration', [ProjectConfigurationController::class, 'update'])
+        ->name('projects.configuration');
     Route::get('projects/{project}/deployments/{deployment}/download', [DeploymentController::class, 'download'])
         ->name('deployments.download');
+    Route::get('projects/{project}/deployments/{deployment}/backup', [ProjectBackupController::class, 'download'])
+        ->name('deployments.backup');
     Route::get('projects/{project}/deployments/{deployment}/compare', [DeploymentController::class, 'compare'])
         ->name('deployments.compare');
-    Route::post('projects/{project}/deployments/{deployment}/rollback', [DeploymentController::class, 'rollback'])
-        ->name('deployments.rollback');
+    Route::get('projects/{project}/deployments/{deployment}/diff', [DeploymentController::class, 'diff'])
+        ->name('deployments.diff');
+    Route::get('projects/{project}/deployments/{deployment}/preview/{path?}', [SiteController::class, 'historical'])
+        ->where('path', '.*')
+        ->name('deployments.preview');
+
     Route::put('projects/{project}/files/{file}', [DeploymentFileController::class, 'update'])
         ->name('files.update');
+    Route::post('projects/{project}/files', [DeploymentFileController::class, 'store'])->name('files.store');
+    Route::post('projects/{project}/files/batch', [DeploymentFileController::class, 'batch'])->name('files.batch');
+    Route::post('projects/{project}/files/assets', [DeploymentFileController::class, 'uploadAssets'])
+        ->name('files.assets');
+    Route::post('projects/{project}/files/batch-update', [DeploymentFileController::class, 'batchUpdate'])
+        ->name('files.batch-update');
+    Route::patch('projects/{project}/files/{file}', [DeploymentFileController::class, 'rename'])->name('files.rename');
+    Route::delete('projects/{project}/files/{file}', [DeploymentFileController::class, 'destroy'])->name('files.destroy');
+
+    Route::post('projects/{project}/shares', [ProjectPreviewShareController::class, 'store'])
+        ->name('shares.store');
+    Route::delete('projects/{project}/shares/{share}', [ProjectPreviewShareController::class, 'destroy'])
+        ->name('shares.destroy');
+
+    Route::post('projects/{project}/domains', [ProjectDomainController::class, 'store'])->name('domains.store');
+    Route::post('projects/{project}/domains/{domain}/verify', [ProjectDomainController::class, 'verify'])
+        ->middleware('throttle:domain-verification')
+        ->name('domains.verify');
+    Route::delete('projects/{project}/domains/{domain}', [ProjectDomainController::class, 'destroy'])
+        ->name('domains.destroy');
+
     Route::get('projects/{project}/preview/{path?}', [SiteController::class, 'preview'])
         ->where('path', '.*')
         ->name('projects.preview');
+
+    Route::get('trash', TrashController::class)->name('trash.index');
+    Route::post('trash/{project}/restore', [ProjectController::class, 'restore'])
+        ->withTrashed()
+        ->name('projects.restore');
+    Route::delete('trash/{project}', [ProjectController::class, 'purge'])
+        ->withTrashed()
+        ->name('projects.purge');
 });
 
 Route::get('s/{project}/{path?}', [SiteController::class, 'public'])
     ->where('path', '.*')
     ->name('sites.show');
 
+Route::get('sh/{token}/{path?}', [SiteController::class, 'share'])
+    ->where('path', '.*')
+    ->name('shares.show');
+
 Route::get('p/{token}/{path?}', [SiteController::class, 'capability'])
     ->where('path', '.*')
     ->name('sites.preview');
+
+Route::get('v/{project}/{deployment}/{path?}', [SiteController::class, 'versioned'])
+    ->where('path', '.*')
+    ->name('sites.versioned');
 
 require __DIR__.'/settings.php';

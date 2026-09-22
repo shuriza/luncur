@@ -2,28 +2,25 @@
 
 namespace App\Http\Requests;
 
-use Illuminate\Foundation\Http\FormRequest;
+use App\Services\ProjectService;
 use Illuminate\Validation\Rule;
 
-class UpdateProjectRequest extends FormRequest
+class UpdateProjectRequest extends ProjectMutationRequest
 {
-    public function authorize(): bool
-    {
-        return true;
-    }
-
+    /**
+     * @return array<string, array<int, mixed>>
+     */
     public function rules(): array
     {
         return [
-            'name' => ['required', 'string', 'max:100'],
+            ...$this->versionRules(),
+            'name' => ['sometimes', 'required', 'string', 'max:100'],
             'slug' => [
-                'required',
-                'string',
-                'max:80',
-                'alpha_dash:ascii',
+                'sometimes', 'required', 'string', 'max:80', 'alpha_dash:ascii',
+                Rule::notIn(ProjectService::RESERVED_SLUGS),
                 Rule::unique('projects', 'slug')->ignore($this->route('project')),
+                Rule::unique('project_slugs', 'slug')->ignore($this->route('project'), 'project_id'),
             ],
-            'is_published' => ['required', 'boolean'],
         ];
     }
 }

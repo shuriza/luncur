@@ -3,18 +3,16 @@
 namespace App\Http\Requests;
 
 use App\Services\SiteDeploymentService;
-use Illuminate\Foundation\Http\FormRequest;
 
-class StoreDeploymentRequest extends FormRequest
+class StoreDeploymentRequest extends ProjectMutationRequest
 {
-    public function authorize(): bool
-    {
-        return true;
-    }
-
+    /**
+     * @return array<string, array<int, string>>
+     */
     public function rules(): array
     {
         return [
+            ...$this->versionRules(),
             'upload' => [
                 'required',
                 'file',

@@ -8,58 +8,44 @@ use App\Models\User;
 class ProjectPolicy
 {
     /**
-     * Determine whether the user can view any models.
-     */
-    public function viewAny(User $user): bool
-    {
-        return true;
-    }
-
-    /**
-     * Determine whether the user can view the model.
+     * Owners may see their own projects, including suspended and trashed ones.
      */
     public function view(User $user, Project $project): bool
     {
         return $project->user_id === $user->id;
     }
 
-    /**
-     * Determine whether the user can create models.
-     */
     public function create(User $user): bool
     {
         return true;
     }
 
-    /**
-     * Determine whether the user can update the model.
-     */
     public function update(User $user, Project $project): bool
     {
-        return $project->user_id === $user->id;
+        return $project->user_id === $user->id && ! $project->trashed();
     }
 
-    /**
-     * Determine whether the user can delete the model.
-     */
     public function delete(User $user, Project $project): bool
     {
         return $project->user_id === $user->id;
     }
 
-    /**
-     * Determine whether the user can restore the model.
-     */
     public function restore(User $user, Project $project): bool
     {
-        return false;
+        return $project->user_id === $user->id;
+    }
+
+    public function forceDelete(User $user, Project $project): bool
+    {
+        return $project->user_id === $user->id;
     }
 
     /**
-     * Determine whether the user can permanently delete the model.
+     * Publishing, unpublishing, and rolling back are owner-only platform
+     * operations, recorded as activity events.
      */
-    public function forceDelete(User $user, Project $project): bool
+    public function publish(User $user, Project $project): bool
     {
-        return false;
+        return $project->user_id === $user->id && ! $project->trashed() && ! $project->isSuspended();
     }
 }

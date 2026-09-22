@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Settings;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Settings\ProfileDeleteRequest;
 use App\Http\Requests\Settings\ProfileUpdateRequest;
+use App\Services\ProjectService;
 use App\Services\SiteDeploymentService;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Http\RedirectResponse;
@@ -54,10 +55,12 @@ class ProfileController extends Controller
 
         Auth::logout();
 
-        $user->delete();
         foreach ($projects as $project) {
             app(SiteDeploymentService::class)->deleteProjectFiles($project);
+            app(ProjectService::class)->purge($project);
         }
+
+        $user->delete();
 
         $request->session()->invalidate();
         $request->session()->regenerateToken();

@@ -1,0 +1,44 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Project;
+use App\Services\ProjectReleaseService;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+
+/**
+ * Changes how an already-published project is served without touching files.
+ *
+ * Publishing a new release that points at the same deployment keeps the
+ * configuration versioned with the release, so a later rollback restores the
+ * routing behaviour that belonged to that content.
+ */
+class ProjectConfigurationController extends Controller
+{
+    public function __construct(private ProjectReleaseService $releases) {}
+
+    public function update(Request $request, Project $project): RedirectResponse
+    {
+        Gate::authorize('publish', $project);
+
+        $validated = $request->validate([
+            'base_version' => ['nullable', 'integer', 'min:0'],
+            'routing' => ['required', 'string', 'in:static,spa'],
+            'not_found' => ['nullable', 'string', 'max:512'],
+        ]);
+
+        $this->releases->reconfigure(
+            project: $project,
+            actor: $request->user(),
+            configuration: [
+                'routing' => $validated['routing'],
+                'not_found' => $validated['not_found'] ?? null,
+            ],
+            expectedVersion: $validated['base_version'] ?? null,
+        );
+
+        return back()->with('success', 'Pengaturan rilis disimpan sebagai rilis baru.');
+    }
+}

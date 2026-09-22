@@ -2,18 +2,19 @@
 
 namespace App\Http\Requests;
 
-use Illuminate\Foundation\Http\FormRequest;
+use App\Services\SiteDeploymentService;
 
-class UpdateDeploymentFileRequest extends FormRequest
+class UpdateDeploymentFileRequest extends ProjectMutationRequest
 {
-    public function authorize(): bool
-    {
-        return true;
-    }
-
+    /**
+     * @return array<string, array<int, string>>
+     */
     public function rules(): array
     {
-        return ['content' => ['present', 'string']];
+        return [
+            ...$this->versionRules(),
+            'content' => ['present', 'string', 'max:'.SiteDeploymentService::MAX_EDIT_BYTES],
+        ];
     }
 
     protected function prepareForValidation(): void
