@@ -42,12 +42,15 @@
     },
     "scripts": {
         "setup": [
-            "composer install",
+            "composer install --prefer-dist --no-interaction",
             "@php -r \"file_exists('.env') || copy('.env.example', '.env');\"",
-            "@php artisan key:generate",
-            "@php artisan migrate --force",
-            "npm install",
+            "@setup:key",
+            "@php artisan migrate",
+            "npm ci",
             "npm run build"
+        ],
+        "setup:key": [
+            "@php -r \"require 'vendor/autoload.php'; (require 'bootstrap/app.php')->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); if (! app('config')->get('app.key')) { exit(Illuminate\\Support\\Facades\\Artisan::call('key:generate')); }\""
         ],
         "dev": [
             "Composer\\Config::disableProcessTimeout",
@@ -66,7 +69,7 @@
             "@test"
         ],
         "types:check": [
-            "phpstan analyse"
+            "phpstan analyse --no-progress --error-format=table"
         ],
         "test": [
             "@php artisan config:clear --ansi",
@@ -86,13 +89,17 @@
             "@php -r \"file_exists('.env') || copy('.env.example', '.env');\""
         ],
         "post-create-project-cmd": [
-            "@php artisan key:generate --ansi",
+            "@setup:key",
             "@php -r \"file_exists('database/database.sqlite') || touch('database/database.sqlite');\"",
             "@php artisan migrate --graceful --ansi"
         ],
         "pre-package-uninstall": [
             "Illuminate\\Foundation\\ComposerScripts::prePackageUninstall"
         ]
+    },
+    "scripts-descriptions": {
+        "setup": "Install a local development environment; not a production deployment command.",
+        "setup:key": "Generate a missing application key without rotating an existing key."
     },
     "extra": {
         "laravel": {

@@ -1,0 +1,94 @@
+name: Deploy to Luncur (example)
+
+# Example pipeline: build the site on the runner, then push the artefact to
+# Luncur. Luncur never executes a project's build scripts; it only stores and
+# serves the resulting static files.
+#
+# This workflow is manual-only so it never runs with missing configuration.
+#
+# Required repository secret:
+#   LUNCUR_TOKEN     API token with the "deploy" scope (add "publish" to release)
+# Optional repository variables:
+#   LUNCUR_BASE_URL  Defaults to the local development URL
+#   LUNCUR_PROJECT   Project ULID to deploy to
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check configuration
+        id: config
+        env:
+          LUNCUR_TOKEN: ${{ secrets.LUNCUR_TOKEN }}
+          LUNCUR_PROJECT: ${{ vars.LUNCUR_PROJECT }}
+        run: |
+          if [ -z "${LUNCUR_TOKEN}" ] || [ -z "${LUNCUR_PROJECT}" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::LUNCUR_TOKEN and LUNCUR_PROJECT must be set before this example can run."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/checkout@v4
+
+      - name: Build static site
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          # Replace with the project's real build command.
+          mkdir -p dist
+          cp -r public/* dist/ 2>/dev/null || true
+
+      - name: Package artefact
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          cd dist
+          zip -r ../site.zip .
+
+      - name: Deploy revision
+        id: deploy
+        if: steps.config.outputs.configured == 'true'
+        env:
+          LUNCUR_TOKEN: ${{ secrets.LUNCUR_TOKEN }}
+          LUNCUR_BASE_URL: ${{ vars.LUNCUR_BASE_URL }}
+          LUNCUR_PROJECT: ${{ vars.LUNCUR_PROJECT }}
+        run: |
+          set -euo pipefail
+          base_url="${LUNCUR_BASE_URL:-http://127.0.0.1:8000}"
+
+          # A deterministic key makes a retried workflow idempotent instead of
+          # creating a second revision.
+          idempotency_key="run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          response=$(curl --fail-with-body --silent --show-error \
+            -X POST "${base_url}/api/projects/${LUNCUR_PROJECT}/deployments" \
+            -H "Authorization: Bearer ${LUNCUR_TOKEN}" \
+            -F "upload=@site.zip" \
+            -F "idempotency_key=${idempotency_key}" \
+            -F "note=Build ${GITHUB_SHA}")
+
+          echo "${response}"
+          echo "deployment_id=$(echo "${response}" | jq -r .deployment_id)" >> "$GITHUB_OUTPUT"
+
+      # Publishing is a separate, deliberate step. Delete this block if a build
+      # should only stage a revision.
+      - name: Publish revision
+        if: steps.config.outputs.configured == 'true'
+        env:
+          LUNCUR_TOKEN: ${{ secrets.LUNCUR_TOKEN }}
+          LUNCUR_BASE_URL: ${{ vars.LUNCUR_BASE_URL }}
+          LUNCUR_PROJECT: ${{ vars.LUNCUR_PROJECT }}
+        run: |
+          set -euo pipefail
+          base_url="${LUNCUR_BASE_URL:-http://127.0.0.1:8000}"
+
+          curl --fail-with-body --silent --show-error \
+            -X POST "${base_url}/api/projects/${LUNCUR_PROJECT}/publish" \
+            -H "Authorization: Bearer ${LUNCUR_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"deployment_id\":\"${{ steps.deploy.outputs.deployment_id }}\",\"idempotency_key\":\"publish-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\"}"
