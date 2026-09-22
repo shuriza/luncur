@@ -57,6 +57,18 @@ class CustomDomain extends Model
     }
 
     /**
+     * Whether this host may serve content.
+     *
+     * Ownership is proven by the TXT record (`verified`); `active` is the same
+     * thing plus an issued certificate. Anything else — `pending`, `failed` —
+     * must not serve, or claiming a hostname would be as good as owning it.
+     */
+    public function isServed(): bool
+    {
+        return in_array($this->status, [self::STATUS_VERIFIED, self::STATUS_ACTIVE], true);
+    }
+
+    /**
      * The DNS record a user must publish to prove ownership.
      *
      * @return array{type: string, name: string, value: string}

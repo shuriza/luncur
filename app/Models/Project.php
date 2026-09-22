@@ -108,6 +108,22 @@ class Project extends Model
     /** @return array{routing: string, not_found: string|null} */
     public function servingConfiguration(): array
     {
+        /*
+         * Once a project has been published, the release holds the
+         * configuration that is actually served; the column is only the
+         * pre-publication default. Reading the column after a publish reports a
+         * configuration nothing is using, which is how a settings form ends up
+         * showing "static" for a site that serves as a SPA.
+         */
+        $release = $this->publishedRelease;
+
+        if ($release instanceof Release) {
+            return [
+                'routing' => $release->routing(),
+                'not_found' => $release->notFoundDocument(),
+            ];
+        }
+
         $configuration = $this->configuration ?? [];
         /** @var mixed $routing */
         $routing = $configuration['routing'] ?? 'static';

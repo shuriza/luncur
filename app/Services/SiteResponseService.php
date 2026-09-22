@@ -143,17 +143,20 @@ class SiteResponseService
      */
     private function fallbackFile(Deployment $deployment, string $path, array $configuration): ?array
     {
-        if ($configuration['not_found'] !== null) {
-            $document = $deployment->files()->where('path', $configuration['not_found'])->first();
-            if ($document instanceof DeploymentFile) {
-                return [$document, 404];
-            }
-        }
-
+        // A document request under SPA routing is the application's own route,
+        // so it must win over the 404 document. Checking `not_found` first made
+        // configuring a 404 page silently disable SPA routing entirely.
         if ($configuration['routing'] === 'spa' && $this->looksLikeDocument($path)) {
             $index = $this->indexFile($deployment, '');
             if ($index !== null) {
                 return [$index, 200];
+            }
+        }
+
+        if ($configuration['not_found'] !== null) {
+            $document = $deployment->files()->where('path', $configuration['not_found'])->first();
+            if ($document instanceof DeploymentFile) {
+                return [$document, 404];
             }
         }
 
@@ -250,6 +253,29 @@ class SiteResponseService
             $html,
         ) ?? $html;
 
+        // `srcset` cannot be covered by the attribute pattern above: the
+        // attribute is a comma-separated candidate list, not a single URL.
+        $html = preg_replace_callback(
+            '/\bsrcset\s*=\s*(["\'])(.*?)\1/is',
+            fn (array $match): string => 'srcset='.$match[1].$this->rewriteSrcset($match[2], $prefix).$match[1],
+            $html,
+        ) ?? $html;
+
+        // A style attribute and a <style> block carry CSS, so they need the
+        // same treatment as a .css file. Without this, backgrounds and fonts
+        // referenced by root-relative URL silently 404.
+        $html = preg_replace_callback(
+            '/\bstyle\s*=\s*(["\'])(.*?)\1/is',
+            fn (array $match): string => 'style='.$match[1].$this->rewriteCss($match[2], $prefix).$match[1],
+            $html,
+        ) ?? $html;
+
+        $html = preg_replace_callback(
+            '/(<style\b[^>]*>)(.*?)(<\/style>)/is',
+            fn (array $match): string => $match[1].$this->rewriteCss($match[2], $prefix).$match[3],
+            $html,
+        ) ?? $html;
+
         $directory = dirname($path);
         $directoryBase = $prefix.($directory === '.' ? '' : implode('/', array_map('rawurlencode', explode('/', $directory))).'/');
         $documentBase = $directoryBase.(preg_match('/^index\.html?$/i', basename($path)) === 1 ? '' : rawurlencode(basename($path)));
@@ -289,6 +315,29 @@ class SiteResponseService
         $html = preg_replace_callback('/<!doctype\b[^>]*>/i', static fn (array $match): string => $match[0].$base, $html, 1, $doctypeCount) ?? $html;
 
         return $doctypeCount > 0 ? $html : $base.$html;
+    }
+
+    /**
+     * Rewrite the root-relative candidates of a `srcset` attribute.
+     *
+     * Each candidate is a URL followed by an optional descriptor, so only the
+     * URL part is touched. Candidates that are absolute, protocol-relative or a
+     * data URL are left alone.
+     */
+    private function rewriteSrcset(string $value, string $prefix): string
+    {
+        return implode(', ', array_map(
+            static function (string $candidate) use ($prefix): string {
+                $trimmed = trim($candidate);
+
+                if ($trimmed === '' || preg_match('#^/(?!/)#', $trimmed) !== 1) {
+                    return $trimmed;
+                }
+
+                return preg_replace('#^/#', $prefix, $trimmed, 1) ?? $trimmed;
+            },
+            explode(',', $value),
+        ));
     }
 
     private function rewriteCss(string $css, string $prefix): string
