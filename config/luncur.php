@@ -1,13 +1,16 @@
 <?php
 
 return [
-    'content_url' => env('LUNCUR_CONTENT_URL'),
+    // How long an owner-only preview capability link stays valid, in seconds.
     'preview_ttl' => 900,
+
+    // Per-account ceiling across every stored revision, including trashed ones.
     'account_storage_bytes' => (int) env('LUNCUR_ACCOUNT_STORAGE_BYTES', 1073741824),
+
+    // How long a trashed project keeps its files before `luncur:purge-trash`.
     'trash_days' => (int) env('LUNCUR_TRASH_DAYS', 7),
-    'operation_timeout' => 300,
+
     'default_configuration' => ['routing' => 'static', 'not_found' => null],
-    'supported_uploads' => ['html', 'htm', 'zip'],
     'operator_emails' => array_values(array_filter(array_map('trim', explode(',', (string) env('LUNCUR_OPERATOR_EMAILS', ''))))),
 
     /*
