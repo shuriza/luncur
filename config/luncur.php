@@ -5,13 +5,24 @@ return [
     'preview_ttl' => 900,
 
     // Per-account ceiling across every stored revision, including trashed ones.
-    'account_storage_bytes' => (int) env('LUNCUR_ACCOUNT_STORAGE_BYTES', 1073741824),
+    'account_storage_bytes' => (int) env('LUNCUR_ACCOUNT_STORAGE_BYTES', 10737418240),
+
+    'plans' => [
+        'legacy' => ['label' => 'Legacy', 'projects' => 10000, 'storage_bytes' => 10737418240],
+        'starter' => ['label' => 'Starter', 'projects' => 5, 'storage_bytes' => 1073741824],
+        'studio' => ['label' => 'Studio', 'projects' => 25, 'storage_bytes' => 5368709120],
+    ],
 
     // How long a trashed project keeps its files before `luncur:purge-trash`.
     'trash_days' => (int) env('LUNCUR_TRASH_DAYS', 7),
 
     'default_configuration' => ['routing' => 'static', 'not_found' => null],
-    'operator_emails' => array_values(array_filter(array_map('trim', explode(',', (string) env('LUNCUR_OPERATOR_EMAILS', ''))))),
+    // Normalised to lower case: account emails are stored verbatim, so the
+    // allowlist must not depend on how an operator typed the address.
+    'operator_emails' => array_values(array_filter(array_map(
+        fn ($email): string => mb_strtolower(trim((string) $email)),
+        explode(',', (string) env('LUNCUR_OPERATOR_EMAILS', '')),
+    ))),
 
     /*
     | Require a verified email address before a user can manage projects.
@@ -31,6 +42,8 @@ return [
     | requires DNS, TLS, and a reverse proxy.
     */
     'content_origin' => rtrim((string) env('LUNCUR_CONTENT_URL', ''), '/'),
+
+    'custom_domain_target' => rtrim((string) env('LUNCUR_CUSTOM_DOMAIN_TARGET', ''), '.'),
 
     /*
     | Prepare uploads on a queue worker instead of on the request thread.

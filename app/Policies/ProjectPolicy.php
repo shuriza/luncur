@@ -3,6 +3,7 @@
 namespace App\Policies;
 
 use App\Models\Project;
+use App\Models\ProjectMember;
 use App\Models\User;
 
 class ProjectPolicy
@@ -12,7 +13,8 @@ class ProjectPolicy
      */
     public function view(User $user, Project $project): bool
     {
-        return $project->user_id === $user->id;
+        return $project->user_id === $user->id
+            || $project->members()->where('user_id', $user->id)->exists();
     }
 
     public function create(User $user): bool
@@ -22,7 +24,9 @@ class ProjectPolicy
 
     public function update(User $user, Project $project): bool
     {
-        return $project->user_id === $user->id && ! $project->trashed();
+        return ! $project->trashed()
+            && ($project->user_id === $user->id
+                || $project->members()->where('user_id', $user->id)->whereIn('role', [ProjectMember::ROLE_ADMIN, ProjectMember::ROLE_EDITOR])->exists());
     }
 
     public function delete(User $user, Project $project): bool
@@ -46,6 +50,20 @@ class ProjectPolicy
      */
     public function publish(User $user, Project $project): bool
     {
-        return $project->user_id === $user->id && ! $project->trashed() && ! $project->isSuspended();
+        return ! $project->trashed() && ! $project->isSuspended()
+            && ($project->user_id === $user->id
+                || $project->members()->where('user_id', $user->id)->whereIn('role', [ProjectMember::ROLE_ADMIN, ProjectMember::ROLE_EDITOR])->exists());
+    }
+
+    public function manageMembers(User $user, Project $project): bool
+    {
+        return $project->user_id === $user->id
+            || $project->members()->where('user_id', $user->id)->where('role', ProjectMember::ROLE_ADMIN)->exists();
+    }
+
+    public function manageSettings(User $user, Project $project): bool
+    {
+        return $project->user_id === $user->id
+            || $project->members()->where('user_id', $user->id)->where('role', ProjectMember::ROLE_ADMIN)->exists();
     }
 }
