@@ -14,7 +14,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string $project_id
  * @property string $deployment_id
  * @property int|null $actor_id
- * @property array{routing: string, not_found: string|null} $configuration
+ * @property array{routing: string, not_found: string|null, redirects?: list<array{from: string, to: string, status: int}>} $configuration
  * @property string $action
  * @property string|null $note
  */

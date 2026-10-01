@@ -6,6 +6,7 @@ use App\Exceptions\StaleProjectException;
 use App\Models\ActivityEvent;
 use App\Models\Deployment;
 use App\Models\Project;
+use App\Models\ProjectMember;
 use App\Models\Release;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -23,7 +24,7 @@ class ProjectReleaseService
     public function __construct(private SiteDeploymentService $deployments) {}
 
     /**
-     * @param  array{routing?: string, not_found?: string|null}  $configuration
+     * @param  array{routing?: string, not_found?: string|null, redirects?: list<array{from: string, to: string, status: int}>}  $configuration
      */
     public function publish(
         Project $project,
@@ -35,6 +36,8 @@ class ProjectReleaseService
         string $action = 'publish',
     ): Release {
         abort_unless($deployment->project_id === $project->id, 404);
+        abort_unless($actor->id === $project->user_id
+            || $project->members()->where('user_id', $actor->id)->whereIn('role', [ProjectMember::ROLE_ADMIN, ProjectMember::ROLE_EDITOR])->exists(), 403);
 
         // A revision is created before its files exist, so publishing one that
         // is still processing — or that failed — would release an empty site.
@@ -76,21 +79,37 @@ class ProjectReleaseService
 
     public function unpublish(Project $project, User $actor, ?int $expectedVersion): void
     {
+        abort_unless($actor->id === $project->user_id
+            || $project->members()->where('user_id', $actor->id)->whereIn('role', [ProjectMember::ROLE_ADMIN, ProjectMember::ROLE_EDITOR])->exists(), 403);
         DB::transaction(function () use ($project, $actor, $expectedVersion): void {
             $current = $this->lockProject($project, $expectedVersion);
 
-            if ($current->published_release_id === null) {
+            $release = $current->publishedRelease;
+
+            if (! $release instanceof Release) {
                 throw ValidationException::withMessages([
                     'publish' => 'Website ini belum memiliki rilis publik.',
                 ]);
             }
 
+            /*
+             * The release being dropped is the only record of how the site was
+             * served. Keeping its configuration on the project means the next
+             * publish — which the dashboard sends without a configuration
+             * block — resumes the routing and 404 document that were in force,
+             * instead of reverting to the installation default.
+             */
             $this->applyPointer($project, $current->lock_version, [
                 'published_release_id' => null,
+                'configuration' => json_encode([
+                    'routing' => $release->routing(),
+                    'not_found' => $release->notFoundDocument(),
+                    'redirects' => $release->configuration['redirects'] ?? [],
+                ], JSON_THROW_ON_ERROR),
             ]);
 
             $this->record($project, $actor, 'unpublish', [
-                'release_id' => $current->published_release_id,
+                'release_id' => $release->id,
             ]);
         });
     }
@@ -99,7 +118,7 @@ class ProjectReleaseService
      * Change serving configuration by publishing a new release that points at
      * the currently published deployment. Existing releases stay untouched.
      *
-     * @param  array{routing?: string, not_found?: string|null}  $configuration
+     * @param  array{routing?: string, not_found?: string|null, redirects?: list<array{from: string, to: string, status: int}>}  $configuration
      */
     public function reconfigure(Project $project, User $actor, array $configuration, ?int $expectedVersion): Release
     {
@@ -195,8 +214,8 @@ class ProjectReleaseService
     }
 
     /**
-     * @param  array{routing?: string, not_found?: string|null}  $configuration
-     * @return array{routing: string, not_found: string|null}
+     * @param  array{routing?: string, not_found?: string|null, redirects?: list<array{from: string, to: string, status: int}>}  $configuration
+     * @return array{routing: string, not_found: string|null, redirects: list<array{from: string, to: string, status: int}>}
      */
     private function normalizeConfiguration(array $configuration, Deployment $deployment): array
     {
@@ -227,7 +246,11 @@ class ProjectReleaseService
             $notFound = null;
         }
 
-        return ['routing' => $routing, 'not_found' => $notFound];
+        return [
+            'routing' => $routing,
+            'not_found' => $notFound,
+            'redirects' => app(RedirectRules::class)->normalize($configuration['redirects'] ?? []),
+        ];
     }
 
     private function lockProject(Project $project, ?int $expectedVersion): Project

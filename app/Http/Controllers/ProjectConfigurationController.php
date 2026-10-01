@@ -21,12 +21,13 @@ class ProjectConfigurationController extends Controller
 
     public function update(Request $request, Project $project): RedirectResponse
     {
-        Gate::authorize('publish', $project);
+        Gate::authorize('manageSettings', $project);
 
         $validated = $request->validate([
             'base_version' => ['nullable', 'integer', 'min:0'],
             'routing' => ['required', 'string', 'in:static,spa'],
             'not_found' => ['nullable', 'string', 'max:512'],
+            'redirects' => ['sometimes', 'array', 'list', 'max:50'],
         ]);
 
         $this->releases->reconfigure(
@@ -35,6 +36,7 @@ class ProjectConfigurationController extends Controller
             configuration: [
                 'routing' => $validated['routing'],
                 'not_found' => $validated['not_found'] ?? null,
+                'redirects' => $validated['redirects'] ?? $project->servingConfiguration()['redirects'],
             ],
             expectedVersion: $validated['base_version'] ?? null,
         );
