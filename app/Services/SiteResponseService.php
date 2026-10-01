@@ -27,7 +27,7 @@ class SiteResponseService
     public function __construct(private SiteDeploymentService $deployments) {}
 
     /**
-     * @param  array{routing: string, not_found: string|null}  $configuration
+     * @param  array{routing: string, not_found: string|null, redirects?: list<array{from: string, to: string, status: int}>}  $configuration
      */
     public function response(
         Project $project,
@@ -35,8 +35,28 @@ class SiteResponseService
         ?string $requestedPath = null,
         array $configuration = ['routing' => 'static', 'not_found' => null],
         string $assetPrefix = '',
+        ?string $redirectPrefix = null,
     ): Response|BinaryFileResponse {
         $path = $this->normalizePath($requestedPath);
+        foreach ($configuration['redirects'] ?? [] as $rule) {
+            if ($rule['from'] !== '/'.$path) {
+                continue;
+            }
+
+            $prefix = $redirectPrefix ?? ($assetPrefix !== '' ? $assetPrefix : '/s/'.rawurlencode($project->slug).'/');
+            $target = implode('/', array_map('rawurlencode', explode('/', ltrim($rule['to'], '/'))));
+            $query = request()->server->getString('QUERY_STRING');
+
+            return response('', $rule['status'], [
+                'Location' => $prefix.$target.($query !== '' ? '?'.$query : ''),
+                // Even a permanent redirect must stop working when a share is
+                // revoked or its project is unpublished. Do not cache access.
+                'Cache-Control' => 'no-store, private',
+                'Referrer-Policy' => 'no-referrer',
+                'X-Content-Type-Options' => 'nosniff',
+            ]);
+        }
+
         $file = $this->findFile($deployment, $path);
         $status = 200;
 
@@ -65,7 +85,10 @@ class SiteResponseService
             return response($contents, $status, $headers);
         }
 
-        return response()->file($absolute, $headers);
+        // The fallback status must survive this branch too: a `not_found`
+        // document that is not HTML or CSS (a JSON error body, for instance)
+        // was served as 200, so a client could not tell a miss from a hit.
+        return response()->file($absolute, $headers)->setStatusCode($status);
     }
 
     /**
@@ -138,7 +161,7 @@ class SiteResponseService
     }
 
     /**
-     * @param  array{routing: string, not_found: string|null}  $configuration
+     * @param  array{routing: string, not_found: string|null, redirects?: list<array{from: string, to: string, status: int}>}  $configuration
      * @return array{0: DeploymentFile, 1: int}|null
      */
     private function fallbackFile(Deployment $deployment, string $path, array $configuration): ?array
@@ -164,12 +187,22 @@ class SiteResponseService
     }
 
     /**
-     * A request is treated as a document request when it has no file extension
-     * and is not asking for a known asset directory.
+     * Whether a request is for a page rather than an asset.
+     *
+     * An explicitly named `.html`/`.htm` file is still a page: counting it as an
+     * asset made a multi-page share look like a single visit. The SPA fallback
+     * keeps the narrower rule, where any extension means the request is for an
+     * asset and must not silently receive the shell.
      */
     public function isDocumentRequest(?string $path): bool
     {
-        return $this->looksLikeDocument($path ?? '');
+        $path = $path ?? '';
+
+        if ($this->looksLikeDocument($path)) {
+            return true;
+        }
+
+        return in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)), ['html', 'htm'], true);
     }
 
     private function looksLikeDocument(string $path): bool
@@ -248,8 +281,18 @@ class SiteResponseService
     private function rewriteHtml(string $html, string $prefix, string $path): string
     {
         $html = preg_replace_callback(
-            '/\b(src|href|action|poster)\s*=\s*(["\'])\/(?!\/)([^"\']*)\2/i',
+            '/\b(src|href|action|poster|formaction|data|background)\s*=\s*(["\'])\/(?!\/)([^"\']*)\2/i',
             static fn (array $match): string => $match[1].'='.$match[2].$prefix.$match[3].$match[2],
+            $html,
+        ) ?? $html;
+
+        // `<meta http-equiv="refresh" content="0;url=/next">` carries its URL
+        // inside an attribute value, so the attribute pattern above cannot see
+        // it. Only a `url=` directive is rewritten; description and Open Graph
+        // metadata are prose and stay untouched.
+        $html = preg_replace_callback(
+            '/\bcontent\s*=\s*(["\'])([^"\']*)\1/is',
+            fn (array $match): string => 'content='.$match[1].$this->rewriteRefreshUrl($match[2], $prefix).$match[1],
             $html,
         ) ?? $html;
 
@@ -315,6 +358,25 @@ class SiteResponseService
         $html = preg_replace_callback('/<!doctype\b[^>]*>/i', static fn (array $match): string => $match[0].$base, $html, 1, $doctypeCount) ?? $html;
 
         return $doctypeCount > 0 ? $html : $base.$html;
+    }
+
+    /**
+     * Rewrite the target of a `<meta http-equiv="refresh">` directive.
+     *
+     * The directive is a `content` value, so it needs its own pass. A value
+     * with no `url=` in it is returned unchanged.
+     */
+    private function rewriteRefreshUrl(string $value, string $prefix): string
+    {
+        if (stripos($value, 'url=') === false) {
+            return $value;
+        }
+
+        return preg_replace_callback(
+            '/\burl\s*=\s*(["\']?)\/(?!\/)([^"\';]*)\1/i',
+            static fn (array $match): string => 'url='.$match[1].$prefix.$match[2].$match[1],
+            $value,
+        ) ?? $value;
     }
 
     /**

@@ -22,6 +22,7 @@ class PublishReleaseRequest extends ProjectMutationRequest
             'configuration' => ['nullable', 'array'],
             'configuration.routing' => ['nullable', 'string', 'in:static,spa'],
             'configuration.not_found' => ['nullable', 'string', 'max:512'],
+            'configuration.redirects' => ['sometimes', 'array', 'list', 'max:50'],
         ];
     }
 
@@ -34,11 +35,11 @@ class PublishReleaseRequest extends ProjectMutationRequest
      * Anything the client does send wins, and an explicit `not_found` is still
      * validated against the target revision by the release service.
      *
-     * @return array{routing: string, not_found: string|null}
+     * @return array{routing: string, not_found: string|null, redirects: list<array{from: string, to: string, status: int}>}
      */
     public function servingConfiguration(): array
     {
-        /** @var array{routing?: string|null, not_found?: string|null} $configuration */
+        /** @var array{routing?: string|null, not_found?: string|null, redirects?: list<array{from: string, to: string, status: int}>} $configuration */
         $configuration = $this->validated('configuration') ?? [];
 
         $project = $this->route('project');
@@ -53,6 +54,7 @@ class PublishReleaseRequest extends ProjectMutationRequest
         return [
             'routing' => $configuration['routing'] ?? $current['routing'],
             'not_found' => $notFound,
+            'redirects' => $configuration['redirects'] ?? $current['redirects'] ?? [],
         ];
     }
 
