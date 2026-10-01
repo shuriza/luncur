@@ -170,9 +170,17 @@ class SiteReadinessService
                 continue;
             }
 
-            $candidate = str_starts_with($trimmed, '/')
-                ? ltrim($trimmed, '/')
-                : ltrim(($directory === '.' ? '' : $directory.'/').$trimmed, '/');
+            // A query string or fragment is not part of the file path. Matching
+            // the raw reference reported every cache-busted or anchored link to
+            // an existing file as missing.
+            $target = explode('?', explode('#', $trimmed, 2)[0], 2)[0];
+            if ($target === '') {
+                continue;
+            }
+
+            $candidate = str_starts_with($target, '/')
+                ? ltrim($target, '/')
+                : ltrim(($directory === '.' ? '' : $directory.'/').$target, '/');
 
             $candidate = $this->normalize($candidate);
             if ($candidate === null || $candidate === '') {

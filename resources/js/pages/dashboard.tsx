@@ -11,10 +11,12 @@ import {
     Rocket,
     Search,
     Trash2,
+    UploadCloud,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
-import { FormEvent, useEffect, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import ProjectBackupController from '@/actions/App/Http/Controllers/ProjectBackupController';
 import CiPanel from '@/components/ci-panel';
 import IntegrationGenerator from '@/components/integration-generator';
 import TemplateGallery from '@/components/template-gallery';
@@ -62,6 +64,9 @@ type DashboardProps = {
         storageBytes: number;
         storageLimit: number;
         trashed: number;
+        plan: string;
+        planLabel: string;
+        projectLimit: number;
     };
     apiBaseUrl: string;
     projectChoices: { id: string; name: string }[];
@@ -92,6 +97,8 @@ export default function Dashboard({
     const { flash } = usePage().props;
     const reduceMotion = useReducedMotion();
     const [dialogOpen, setDialogOpen] = useState(false);
+    const [importing, setImporting] = useState(false);
+    const [importError, setImportError] = useState<string | null>(null);
     const [view, setView] = useState<'grid' | 'list'>(() =>
         typeof window !== 'undefined' &&
         window.localStorage.getItem('luncur-view') === 'list'
@@ -119,6 +126,21 @@ export default function Dashboard({
     useEffect(() => {
         window.localStorage.setItem('luncur-view', view);
     }, [view]);
+
+    /*
+     * The status, sort, and page-size controls all apply the moment they change,
+     * so a search box that waited for Enter read as a dead control: typing a term
+     * left the list untouched until the key was pressed. The visit is debounced
+     * because every keystroke would otherwise be a request, and Enter still
+     * applies immediately.
+     */
+    useEffect(() => {
+        if (query === filters.q) return;
+
+        const timer = window.setTimeout(() => applyFilters(), 300);
+
+        return () => window.clearTimeout(timer);
+    }, [query]);
 
     function applyFilters(overrides: Partial<typeof filters> = {}) {
         const next = { ...filters, ...overrides, q: query };
@@ -172,6 +194,51 @@ export default function Dashboard({
         );
     }
 
+    /**
+     * Import a portable backup as a new draft.
+     *
+     * The archive is the only input: the project name and the serving
+     * configuration come from the manifest inside it, so there is no name field
+     * here that the server would ignore. The route carries the same
+     * `throttle:project-creation` limiter as the create form, so a refusal is
+     * reported exactly the way that form reports one.
+     */
+    function importBackup(file: File) {
+        router.post(
+            ProjectBackupController.importMethod.url(),
+            { backup: file },
+            {
+                forceFormData: true,
+                onStart: () => {
+                    setImporting(true);
+                    setImportError(null);
+                },
+                onError: (errors) =>
+                    setImportError(
+                        errors.backup ??
+                            errors.name ??
+                            'Cadangan tidak dapat diimpor.',
+                    ),
+                /*
+                 * A 429 carries no field errors, so `onError` never sees it and
+                 * Inertia would answer with its generic "not a valid Inertia
+                 * response" dialog. Returning false claims the response and
+                 * leaves the reason where every other import failure appears.
+                 */
+                onHttpException: (response) => {
+                    if (response.status === 429) {
+                        setImportError(
+                            'Terlalu banyak permintaan membuat proyek. Coba lagi nanti.',
+                        );
+
+                        return false;
+                    }
+                },
+                onFinish: () => setImporting(false),
+            },
+        );
+    }
+
     const storagePercent =
         stats.storageLimit > 0
             ? Math.min(
@@ -219,6 +286,41 @@ export default function Dashboard({
                             >
                                 Pilih template
                             </a>
+                            <label
+                                className={`luncur-focus ml-4 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/30 px-4 py-3 text-sm font-semibold text-white transition hover:bg-white/10 ${importing ? 'opacity-60' : ''}`}
+                            >
+                                <UploadCloud className="size-4" />
+                                {importing ? 'Mengimpor…' : 'Impor cadangan'}
+                                <input
+                                    type="file"
+                                    accept=".zip,application/zip"
+                                    disabled={importing}
+                                    aria-label="Impor cadangan portabel"
+                                    className="sr-only"
+                                    onChange={(
+                                        event: ChangeEvent<HTMLInputElement>,
+                                    ) => {
+                                        const file =
+                                            event.target.files?.[0] ?? null;
+                                        // Cleared so picking the same archive
+                                        // twice still fires a change event.
+                                        event.target.value = '';
+
+                                        if (file) importBackup(file);
+                                    }}
+                                />
+                            </label>
+                            <p className="mt-4 max-w-xl text-xs leading-5 text-blue-50/85">
+                                Cadangan portabel (.zip) dari revisi mana pun
+                                dapat diimpor di sini: nama proyek dan
+                                pengaturan penyajiannya dibaca dari arsip, lalu
+                                hasilnya menjadi draft baru milik Anda.
+                                {importError !== null && (
+                                    <span className="mt-1 block font-semibold text-white">
+                                        {importError}
+                                    </span>
+                                )}
+                            </p>
                         </div>
                         <dl className="grid grid-cols-2 gap-3 text-blue-950 lg:grid-cols-2">
                             {[
@@ -244,6 +346,20 @@ export default function Dashboard({
                 </motion.section>
 
                 <section className="grid gap-4 sm:grid-cols-3">
+                    <Link
+                        href="/settings/plans"
+                        className="luncur-card rounded-2xl p-4"
+                    >
+                        <h2 className="text-xs font-bold">
+                            Paket {stats.planLabel}
+                        </h2>
+                        <p className="mt-2 text-sm font-bold">
+                            {stats.projects} / {stats.projectLimit} proyek
+                        </p>
+                        <p className="text-muted-foreground mt-1 text-[10px]">
+                            Batas diterapkan server-side
+                        </p>
+                    </Link>
                     <div className="luncur-card rounded-2xl p-4">
                         <h2 className="flex items-center gap-2 text-xs font-bold">
                             <HardDrive className="size-3.5 text-blue-600" />{' '}

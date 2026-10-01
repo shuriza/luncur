@@ -1,5 +1,6 @@
 import { Link } from '@inertiajs/react';
 import {
+    Archive,
     Download,
     Eye,
     GitCompareArrows,
@@ -7,6 +8,7 @@ import {
     RotateCcw,
     Rocket,
 } from 'lucide-react';
+import { download as backupDownload } from '@/actions/App/Http/Controllers/ProjectBackupController';
 
 export type Revision = {
     id: string;
@@ -21,6 +23,8 @@ export type Revision = {
     actor: string | null;
     isWorking: boolean;
     isPublished: boolean;
+    heartbeatAt?: string | null;
+    ageSeconds?: number;
 };
 
 type Props = {
@@ -38,6 +42,7 @@ type Props = {
     onRestore: (revision: Revision) => void;
     busy: boolean;
     canPublish: boolean;
+    canUpdate?: boolean;
 };
 
 const sourceLabel: Record<string, string> = {
@@ -45,7 +50,6 @@ const sourceLabel: Record<string, string> = {
     editor: 'Editor',
     restore: 'Pemulihan',
     duplicate: 'Duplikasi',
-    template: 'Template',
 };
 
 function formatBytes(bytes: number): string {
@@ -63,6 +67,7 @@ export default function RevisionHistory({
     onRestore,
     busy,
     canPublish,
+    canUpdate = true,
 }: Props) {
     return (
         <div className="space-y-4">
@@ -157,6 +162,29 @@ export default function RevisionHistory({
                                         {revision.failureReason}
                                     </p>
                                 )}
+                            {revision.status === 'processing' && (
+                                <p className="mt-1.5 rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                                    Revisi sedang diproses selama{' '}
+                                    {Math.floor(
+                                        (revision.ageSeconds ?? 0) / 60,
+                                    )}{' '}
+                                    menit. Heartbeat terakhir{' '}
+                                    {revision.heartbeatAt
+                                        ? new Date(
+                                              revision.heartbeatAt,
+                                          ).toLocaleTimeString('id-ID')
+                                        : 'belum tersedia'}
+                                    . Muat ulang halaman untuk status terbaru;
+                                    batas tanpa progres 30 menit.
+                                </p>
+                            )}
+                            {revision.status === 'failed' && (
+                                <p className="mt-1.5 rounded-lg bg-slate-50 px-2 py-1 text-xs text-slate-700 dark:bg-slate-900">
+                                    Berkas sumber tidak disimpan setelah
+                                    kegagalan. Unggah ulang arsip membuat revisi
+                                    baru; riwayat ini tetap untuk audit.
+                                </p>
+                            )}
                             {revision.note && (
                                 <p className="mt-1.5 text-xs">
                                     {revision.note}
@@ -169,7 +197,8 @@ export default function RevisionHistory({
                             )}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
-                            {canPublish &&
+                            {canUpdate &&
+                                canPublish &&
                                 !revision.isPublished &&
                                 revision.status === 'ready' && (
                                     <button
@@ -182,7 +211,8 @@ export default function RevisionHistory({
                                         Publikasikan
                                     </button>
                                 )}
-                            {!revision.isWorking &&
+                            {canUpdate &&
+                                !revision.isWorking &&
                                 revision.status === 'ready' && (
                                     <button
                                         type="button"
@@ -216,6 +246,22 @@ export default function RevisionHistory({
                                         className="hover:bg-muted inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold"
                                     >
                                         <Download className="size-3" /> ZIP
+                                    </a>
+                                    {/*
+                                        Portable backup: the archive carries a
+                                        versioned manifest and the serving
+                                        configuration, so it can be imported as
+                                        a new draft instead of only unzipped by
+                                        hand.
+                                    */}
+                                    <a
+                                        href={backupDownload.url({
+                                            project: projectId,
+                                            deployment: revision.id,
+                                        })}
+                                        className="hover:bg-muted inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold"
+                                    >
+                                        <Archive className="size-3" /> Cadangan
                                     </a>
                                 </>
                             )}

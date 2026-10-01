@@ -44,7 +44,7 @@ class Deployment extends Model
      *     heartbeat_at: 'datetime',
      *     file_count: 'integer',
      *     total_size: 'integer',
-     *     reserved_size: 'integer'
+     *     reserved_size: 'integer',
      * }
      */
     protected function casts(): array

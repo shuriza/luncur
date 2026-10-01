@@ -65,7 +65,7 @@ class ProcessDeploymentJob implements ShouldQueue
         ?string $note = null,
     ): self {
         $size = (int) $upload->getSize();
-        app(StorageQuotaService::class)->assertCapacity($actor, $size * 2);
+        app(StorageQuotaService::class)->assertCapacity($project->user, $size * 2);
 
         $deployment = app(SiteDeploymentService::class)->createProcessingDeployment(
             project: $project,
@@ -123,14 +123,20 @@ class ProcessDeploymentJob implements ShouldQueue
 
         $deployment->forceFill(['heartbeat_at' => now()])->save();
 
-        try {
-            $deployments->prepareReservedDeployment(
-                $deployment,
-                new UploadedFile($absolute, $this->originalName, null, null, true),
-            );
-        } finally {
-            $this->discard();
-        }
+        /*
+         * The parked upload is deliberately left in place when this throws: the
+         * retry unpacks the same bytes, and discarding them here is what made
+         * `$tries` a no-op — the second attempt found no archive, returned
+         * quietly, and the queue recorded the job as successful with nothing to
+         * show for it. `failed()` discards it once the attempts are spent, and
+         * the maintenance sweep collects it if no worker ever returns.
+         */
+        $deployments->prepareReservedDeployment(
+            $deployment,
+            new UploadedFile($absolute, $this->originalName, null, null, true),
+        );
+
+        $this->discard();
     }
 
     public function failed(?Throwable $exception): void

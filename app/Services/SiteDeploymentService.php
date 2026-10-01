@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\StaleProjectException;
+use App\Models\ActivityEvent;
 use App\Models\Deployment;
 use App\Models\DeploymentFile;
 use App\Models\Project;
@@ -56,7 +57,7 @@ class SiteDeploymentService
         // Every revision is kept, so the account limit is checked against the
         // whole store rather than only the active snapshot.
         $size = (int) $upload->getSize();
-        app(StorageQuotaService::class)->assertCapacity($actor, $size * 2);
+        app(StorageQuotaService::class)->assertCapacity($project->user, $size * 2);
 
         $deployment = $this->createProcessingDeployment(
             project: $project,
@@ -101,6 +102,8 @@ class SiteDeploymentService
             if (! $current instanceof Project) {
                 abort(404);
             }
+            $owner = User::whereKey($current->user_id)->lockForUpdate()->firstOrFail();
+            app(StorageQuotaService::class)->assertCapacity($owner, $reservedSize);
             if ($expectedVersion !== null && $current->lock_version !== $expectedVersion) {
                 throw StaleProjectException::forField('base_version');
             }
@@ -363,10 +366,20 @@ class SiteDeploymentService
         $base = $project->workingDeployment;
         abort_unless($base instanceof Deployment, 404);
 
+        // An asset upload is the same file set as the editor's, so it obeys the
+        // same path rules. Without this, a name that differs only in case
+        // silently replaced the existing file instead of being refused.
+        $current = [];
+        foreach ($base->files as $file) {
+            $current[mb_strtolower($file->path, 'UTF-8')] = $file->path;
+        }
+
         $total = 0;
         foreach ($contents as $path => $bytes) {
             $normalized = str_replace('\\', '/', (string) $path);
             $this->assertSafeRelativePath($normalized);
+            $this->assertNoPathConflict($current, $normalized, $normalized, 'assets');
+            $current[mb_strtolower($normalized, 'UTF-8')] = $normalized;
             $total += strlen($bytes);
         }
 
@@ -560,9 +573,16 @@ class SiteDeploymentService
     }
 
     /**
+     * Reject a target that collides with a different existing path.
+     *
+     * An exact-case match on `$allowSelf` is a replacement of that same file and
+     * is allowed; anything that only matches case-insensitively is a collision,
+     * because the two names would be one file on a case-insensitive filesystem.
+     *
      * @param  array<string, string>  $current  lowercased path => canonical path
+     * @param  string  $field  the caller's form field, so the refusal lands on a field that is rendered
      */
-    private function assertNoPathConflict(array $current, string $target, ?string $allowSelf): void
+    private function assertNoPathConflict(array $current, string $target, ?string $allowSelf, string $field = 'path'): void
     {
         $segments = explode('/', $target);
 
@@ -578,7 +598,7 @@ class SiteDeploymentService
                 }
 
                 if ($segment !== $parts[$index] || $index === count($segments) - 1 || $index === count($parts) - 1) {
-                    throw ValidationException::withMessages(['path' => 'Path sudah ada atau berbenturan dengan nama file/folder.']);
+                    throw ValidationException::withMessages([$field => 'Path sudah ada atau berbenturan dengan nama file/folder.']);
                 }
             }
         }
@@ -1041,11 +1061,11 @@ class SiteDeploymentService
                  * Space already held by this revision's own reservation is not
                  * charged twice.
                  */
-                if ($actor !== null) {
-                    User::whereKey($actor->id)->lockForUpdate()->first();
+                if ($project->user !== null) {
+                    User::whereKey($project->user_id)->lockForUpdate()->first();
 
                     app(StorageQuotaService::class)->assertCapacity(
-                        $actor,
+                        $project->user,
                         max(0, $totalSize - (int) ($reserved->reserved_size ?? 0)),
                     );
                 }
@@ -1102,6 +1122,26 @@ class SiteDeploymentService
                 }
 
                 $project->refresh();
+
+                /*
+                 * The activity centre advertises a record of the actions that
+                 * change a project, and every revision-producing path funnels
+                 * through here, so this is the one place that can cover them
+                 * all without a second, easily-forgotten call site. It is
+                 * written inside the transaction: a revision that lost the
+                 * version race must not leave a trace.
+                 */
+                ActivityEvent::create([
+                    'project_id' => $project->id,
+                    'actor_id' => $actor?->id,
+                    'action' => 'revision',
+                    'details' => [
+                        'deployment_id' => $deployment->id,
+                        'source' => $deployment->source,
+                        'file_count' => count($manifest),
+                        'total_size' => $totalSize,
+                    ],
+                ]);
 
                 return $deployment->load('files');
             });
@@ -1189,13 +1229,37 @@ class SiteDeploymentService
                 abort_unless($sameProject, 404);
 
                 $base = $project->workingDeployment;
-                if ($base !== null && ! File::copyDirectory($this->directory($project, $base), $staging)) {
-                    throw ValidationException::withMessages(['restore' => 'Ruang kerja tidak dapat disiapkan.']);
+                $current = [];
+
+                if ($base !== null) {
+                    foreach ($base->files as $file) {
+                        $current[mb_strtolower($file->path, 'UTF-8')] = $file->path;
+                    }
+
+                    if (! File::copyDirectory($this->directory($project, $base), $staging)) {
+                        throw ValidationException::withMessages(['restore' => 'Ruang kerja tidak dapat disiapkan.']);
+                    }
                 }
 
                 foreach ($paths as $path) {
-                    $normalized = ltrim(str_replace('\\', '/', $path), '/');
+                    // No trimming: an absolute path must be rejected, not
+                    // silently reinterpreted as a relative one.
+                    $normalized = str_replace('\\', '/', (string) $path);
+
+                    if (str_starts_with($normalized, '/')) {
+                        throw ValidationException::withMessages([
+                            'restore' => "Path {$normalized} harus relatif terhadap root snapshot.",
+                        ]);
+                    }
+
                     $this->assertSafeRelativePath($normalized);
+
+                    // Copying onto a path that only differs in case would merge
+                    // two files into one on a case-insensitive filesystem, and
+                    // the revision would then be reported as containing a path
+                    // it does not have.
+                    $this->assertNoPathConflict($current, $normalized, $normalized, 'restore');
+
                     $origin = $this->safeAbsolutePath($from, $normalized);
                     if (! File::isFile($origin)) {
                         throw ValidationException::withMessages([
@@ -1208,6 +1272,8 @@ class SiteDeploymentService
                     if (! File::copy($origin, $target)) {
                         throw ValidationException::withMessages(['restore' => "File {$normalized} tidak dapat dipulihkan."]);
                     }
+
+                    $current[mb_strtolower($normalized, 'UTF-8')] = $normalized;
                 }
             }
 

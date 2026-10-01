@@ -18,6 +18,8 @@ export type Domain = {
     verificationRecord: { type: string; name: string; value: string };
     verifiedAt: string | null;
     lastError: string | null;
+    originUrl?: string;
+    cnameTarget?: string | null;
 };
 
 export type RevisionOption = { id: string; label: string };
@@ -46,7 +48,6 @@ const statusLabel: Record<string, string> = {
     revoked: 'Dicabut',
     pending: 'Menunggu verifikasi',
     verified: 'Terverifikasi',
-    failed: 'Bermasalah',
 };
 
 export default function ProjectAccessPanel({
@@ -269,7 +270,7 @@ export default function ProjectAccessPanel({
                                         {domain.host}
                                     </span>
                                     <span
-                                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${domain.status === 'active' ? 'bg-emerald-50 text-emerald-700' : domain.status === 'failed' ? 'bg-red-50 text-red-700' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'}`}
+                                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${domain.status === 'verified' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'}`}
                                     >
                                         {statusLabel[domain.status] ??
                                             domain.status}
@@ -298,7 +299,20 @@ export default function ProjectAccessPanel({
                                     </p>
                                 )}
 
-                                {domain.status !== 'active' && (
+                                {domain.status === 'verified' && (
+                                    <div className="mt-2 rounded-lg bg-blue-50 p-2 text-[11px] text-blue-900 dark:bg-blue-950/40 dark:text-blue-100">
+                                        TXT hanya membuktikan kepemilikan. Untuk
+                                        melayani melalui domain ini, arahkan DNS
+                                        ke target CNAME yang dikonfigurasi
+                                        operator dan pasang sertifikat HTTPS
+                                        pada reverse proxy.
+                                        {domain.cnameTarget
+                                            ? ` CNAME target: ${domain.cnameTarget}.`
+                                            : ' Target CNAME belum dikonfigurasi operator.'}
+                                    </div>
+                                )}
+
+                                {domain.status === 'pending' && (
                                     <div className="mt-2 space-y-2">
                                         <p className="text-muted-foreground text-[11px]">
                                             Server akan membaca catatan TXT ini

@@ -93,7 +93,10 @@ class DeploymentFileController extends Controller
             'operations.*.type' => ['required', 'string', 'in:create,rename,delete'],
             'operations.*.path' => ['required', 'string', 'max:512'],
             'operations.*.target' => ['nullable', 'string', 'max:512'],
-            'operations.*.content' => ['nullable', 'string'],
+            // The create path caps a single file at 2 MB; the batch endpoints
+            // carry the same ceiling so an oversized body is rejected by
+            // validation instead of after the whole request has been parsed.
+            'operations.*.content' => ['nullable', 'string', 'max:'.SiteDeploymentService::MAX_EDIT_BYTES],
         ]);
 
         $deployment = $this->deployments->manageFiles(
@@ -130,14 +133,37 @@ class DeploymentFileController extends Controller
         $directory = trim(str_replace('\\', '/', $validated['directory'] ?? ''), '/');
 
         $staged = [];
+        $total = 0;
+
         foreach ($validated['assets'] as $file) {
             $name = $this->assetName((string) $file->getClientOriginalName());
             $path = $directory === '' ? $name : $directory.'/'.$name;
+
+            // The batch ceiling is checked as each file is read, not after the
+            // whole request has been buffered: the rules allow fifty files of
+            // 15 MB each, so reading them all first would let one request hold
+            // hundreds of megabytes of heap before rejecting it.
+            $total += (int) $file->getSize();
+            if ($total > SiteDeploymentService::MAX_UPLOAD_BYTES) {
+                throw ValidationException::withMessages([
+                    'assets' => 'Total ukuran aset melebihi batas 15 MB.',
+                ]);
+            }
+
             $contents = @file_get_contents($file->getRealPath());
 
             if (! is_string($contents)) {
                 throw ValidationException::withMessages([
                     'assets' => "File {$name} tidak dapat dibaca.",
+                ]);
+            }
+
+            // Two files cannot share one target path: the second write would
+            // silently discard the first, while the flash message still counted
+            // it as saved.
+            if (array_key_exists($path, $staged)) {
+                throw ValidationException::withMessages([
+                    'assets' => "Ada dua berkas yang menuju path {$path}. Ganti nama salah satunya.",
                 ]);
             }
 
@@ -207,7 +233,7 @@ class DeploymentFileController extends Controller
             'base_version' => ['nullable', 'integer', 'min:0'],
             'files' => ['required', 'array', 'min:1', 'max:50'],
             'files.*.path' => ['required', 'string', 'max:512'],
-            'files.*.content' => ['present', 'nullable', 'string'],
+            'files.*.content' => ['present', 'nullable', 'string', 'max:'.SiteDeploymentService::MAX_EDIT_BYTES],
         ]);
 
         $contents = [];
