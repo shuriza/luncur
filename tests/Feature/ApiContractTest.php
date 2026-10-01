@@ -14,6 +14,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 use ZipArchive;
@@ -38,7 +39,7 @@ class ApiContractTest extends TestCase
         $this->testStoragePath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'luncur-api-'.bin2hex(random_bytes(12));
         File::ensureDirectoryExists($this->testStoragePath);
         $this->app->useStoragePath($this->testStoragePath);
-        $this->withoutVite();
+        config(['filesystems.disks.local.root' => $this->testStoragePath.DIRECTORY_SEPARATOR.'app'.DIRECTORY_SEPARATOR.'private']);
     }
 
     protected function tearDown(): void
@@ -211,6 +212,29 @@ class ApiContractTest extends TestCase
         $this->withHeader('Authorization', 'Bearer '.$token)
             ->getJson('/api/projects/'.$project->id)
             ->assertOk();
+    }
+
+    public function test_queued_api_deployment_returns_processing_and_exposes_status(): void
+    {
+        config(['luncur.queue_deployments' => true, 'queue.default' => 'database']);
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Antrean API', 'antrean-api');
+        $token = $this->token($owner, $project, [ApiToken::SCOPE_DEPLOY]);
+
+        $response = $this->withHeader('Authorization', 'Bearer '.$token)
+            ->postJson('/api/projects/'.$project->id.'/deployments', [
+                'upload' => $this->htmlUpload('<h1>Antre</h1>'),
+            ])
+            ->assertStatus(202)
+            ->assertJsonPath('status', 'processing');
+
+        $deploymentId = $response->json('deployment_id');
+
+        $this->withHeader('Authorization', 'Bearer '.$token)
+            ->getJson('/api/projects/'.$project->id.'/deployments/'.$deploymentId)
+            ->assertOk()
+            ->assertJsonPath('status', 'processing')
+            ->assertJsonPath('deployment_id', $deploymentId);
     }
 
     /**

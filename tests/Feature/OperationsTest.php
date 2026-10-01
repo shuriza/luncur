@@ -48,7 +48,7 @@ class OperationsTest extends TestCase
         $this->testStoragePath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'luncur-ops-'.bin2hex(random_bytes(12));
         File::ensureDirectoryExists($this->testStoragePath);
         $this->app->useStoragePath($this->testStoragePath);
-        $this->withoutVite();
+        config(['filesystems.disks.local.root' => $this->testStoragePath.DIRECTORY_SEPARATOR.'app'.DIRECTORY_SEPARATOR.'private']);
     }
 
     protected function tearDown(): void
