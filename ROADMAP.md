@@ -252,7 +252,9 @@ Mengurangi kebingungan saat beberapa tab/user mengubah project yang sama.
 
 ## Batch 6 — Domain dan origin production hardening
 
-**Status:** setelah Batch 1 dan sebelum go-live.
+**Status:** selesai (trusted-proxy config + `TrustProxies` dijalankan sebelum
+host router; flag `serving` pada domain; docs reverse proxy; test
+`ReverseProxyTest`).
 
 ### Tujuan
 

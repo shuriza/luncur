@@ -15,6 +15,7 @@ export type Domain = {
     id: string;
     host: string;
     status: string;
+    serving: boolean;
     verificationRecord: { type: string; name: string; value: string };
     verifiedAt: string | null;
     lastError: string | null;
@@ -275,6 +276,15 @@ export default function ProjectAccessPanel({
                                         {statusLabel[domain.status] ??
                                             domain.status}
                                     </span>
+                                    {domain.status === 'verified' && (
+                                        <span
+                                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${domain.serving ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300'}`}
+                                        >
+                                            {domain.serving
+                                                ? 'Melayani'
+                                                : 'Tidak melayani'}
+                                        </span>
+                                    )}
                                     <button
                                         type="button"
                                         disabled={processing}
@@ -301,11 +311,25 @@ export default function ProjectAccessPanel({
 
                                 {domain.status === 'verified' && (
                                     <div className="mt-2 rounded-lg bg-blue-50 p-2 text-[11px] text-blue-900 dark:bg-blue-950/40 dark:text-blue-100">
-                                        TXT hanya membuktikan kepemilikan. Untuk
-                                        melayani melalui domain ini, arahkan DNS
-                                        ke target CNAME yang dikonfigurasi
-                                        operator dan pasang sertifikat HTTPS
-                                        pada reverse proxy.
+                                        {domain.serving ? (
+                                            <>
+                                                TXT hanya membuktikan
+                                                kepemilikan. Untuk melayani
+                                                melalui domain ini, arahkan DNS
+                                                ke target CNAME yang
+                                                dikonfigurasi operator dan
+                                                pasang sertifikat HTTPS pada
+                                                reverse proxy.
+                                            </>
+                                        ) : (
+                                            <>
+                                                Domain terverifikasi, tetapi
+                                                proyek ini sedang ditangguhkan
+                                                atau berada di sampah, jadi
+                                                domain tidak melayani konten
+                                                sampai proyek diaktifkan lagi.
+                                            </>
+                                        )}
                                         {domain.cnameTarget
                                             ? ` CNAME target: ${domain.cnameTarget}.`
                                             : ' Target CNAME belum dikonfigurasi operator.'}

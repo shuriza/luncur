@@ -524,6 +524,7 @@ Variabel `.env` terkait:
 ```dotenv
 LUNCUR_CONTENT_URL=
 LUNCUR_CUSTOM_DOMAIN_TARGET=
+LUNCUR_TRUSTED_PROXIES=
 LUNCUR_ACCOUNT_STORAGE_BYTES=10737418240
 LUNCUR_TRASH_DAYS=7
 LUNCUR_OPERATOR_EMAILS=
@@ -629,6 +630,72 @@ dikonfigurasi sebelum dipakai publik:
   itu dan sertifikat TLS harus diterbitkan di sana. TXT bukan bukti TLS.
 - **`LUNCUR_CONTENT_URL`** bila konten publik harus berada di origin terpisah
   dari aplikasi.
+
+---
+
+## Reverse proxy dan domain kustom
+
+Luncur tidak menerminasi TLS dan tidak menerbitkan sertifikat. Semua trafik
+masuk lewat reverse proxy (Caddy, Nginx, atau ingress lain) yang menerminasi
+TLS dan meneruskan permintaan ke aplikasi.
+
+### Percayai header proxy hanya bila ada proxy
+
+Aplikasi mengabaikan `X-Forwarded-Host`, `X-Forwarded-Proto`, dan `X-Forwarded-For`
+sampai operator menyebut alamat proxy-nya. Default kosong berarti "tidak
+mempercayai apa pun": klien yang mengirim header itu sendiri tidak bisa
+memindahkan canonical URL atau mengklaim domain yang tidak dimilikinya.
+
+```dotenv
+# Satu alamat, beberapa alamat, atau `*` bila proxy adalah satu-satunya jalan masuk.
+LUNCUR_TRUSTED_PROXIES=10.0.0.10
+```
+
+Middleware host kustom membaca `Host` setelah header dipercaya, jadi percayai
+proxy sebelum mengharapkan domain kustom bekerja di belakangnya.
+
+### Contoh Caddy
+
+```
+luncur.example.com {
+    reverse_proxy 127.0.0.1:8000
+}
+
+*.sites.example.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+### Contoh Nginx
+
+```
+server {
+    listen 443 ssl;
+    server_name luncur.example.com ~^(?<sub>.+)\.sites\.example\.com$;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+### Alur domain kustom
+
+1. Pengguna menambahkan host di panel; statusnya `pending`.
+2. Pengguna mempublikasikan TXT `_luncur-verification.<host>` dan menekan
+   "Periksa catatan TXT". Bila cocok, status menjadi `verified`.
+3. Pengguna mengarahkan CNAME host ke `LUNCUR_CUSTOM_DOMAIN_TARGET` — ingress
+   yang benar-benar dirutekan ke aplikasi ini.
+4. Reverse proxy menerbitkan sertifikat TLS untuk host itu dan meneruskan
+   permintaannya; middleware host memetakannya ke proyek.
+
+TXT hanya membuktikan kepemilikan, bukan bahwa TLS aktif. Host yang `pending`
+tidak pernah menyajikan konten, dan host `verified` berhenti menyajikan begitu
+proyeknya ditangguhkan atau dipindahkan ke sampah.
 
 ---
 

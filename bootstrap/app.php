@@ -10,6 +10,7 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Middleware\AddLinkHeadersForPreloadedAssets;
+use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Validation\ValidationException;
@@ -48,7 +49,15 @@ return Application::configure(basePath: dirname(__DIR__))
             fn (Request $request) => $request->is('projects/*/files', 'projects/*/files/*'),
         ]);
 
-        $middleware->prepend(ServeVerifiedCustomDomain::class);
+        /*
+         * The custom-domain router reads the request host, so it must run after
+         * the forwarded headers have been trusted. Prepended on its own it ran
+         * before TrustProxies, which meant a request forwarded by a real proxy
+         * was seen with the proxy's host and no custom domain ever resolved.
+         * Both are prepended together so TrustProxies stays ahead of it while
+         * the host router still runs before everything else.
+         */
+        $middleware->prepend([TrustProxies::class, ServeVerifiedCustomDomain::class]);
         $middleware->web(append: [
             HandleAppearance::class,
             HandleInertiaRequests::class,

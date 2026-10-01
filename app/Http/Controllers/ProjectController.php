@@ -209,6 +209,10 @@ class ProjectController extends Controller
                     'id' => $domain->id,
                     'host' => $domain->host,
                     'status' => $domain->status,
+                    // Verified is not the same as serving: a suspended or
+                    // trashed project keeps its DNS proof but stops serving, so
+                    // the UI can tell "verified" from "verified and live".
+                    'serving' => $domain->isServed() && $project->isPubliclyServable(),
                     'verificationRecord' => Gate::allows('manageSettings', $project)
                         ? $domain->safeVerificationRecord()
                         : ['type' => 'TXT', 'name' => '_luncur-verification.'.$domain->host, 'value' => null],
