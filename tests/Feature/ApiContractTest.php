@@ -237,6 +237,29 @@ class ApiContractTest extends TestCase
             ->assertJsonPath('deployment_id', $deploymentId);
     }
 
+    public function test_api_validation_errors_use_a_stable_envelope(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Validasi', 'validasi');
+        $token = $this->token($owner, $project, [ApiToken::SCOPE_DEPLOY]);
+
+        $this->withHeader('Authorization', 'Bearer '.$token)
+            ->postJson('/api/projects/'.$project->id.'/deployments', [])
+            ->assertStatus(422)
+            ->assertJsonPath('error', 'validation_error')
+            ->assertJsonPath('status', 422)
+            ->assertJsonStructure(['message', 'error', 'status', 'errors' => ['upload']]);
+    }
+
+    public function test_api_auth_errors_use_a_stable_envelope(): void
+    {
+        $this->getJson('/api/projects/not-a-project')
+            ->assertUnauthorized()
+            ->assertJsonPath('status', 401)
+            ->assertJsonPath('error', 'request_error')
+            ->assertJsonStructure(['message', 'error', 'status']);
+    }
+
     /**
      * An unauthenticated attacker shares the pipeline's address, so its traffic
      * must not spend the quota of the pipeline behind that address.
