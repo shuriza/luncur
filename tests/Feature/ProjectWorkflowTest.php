@@ -285,6 +285,35 @@ class ProjectWorkflowTest extends TestCase
         $this->assertDatabaseMissing('deployment_files', ['path' => 'catatan.txt']);
     }
 
+    /**
+     * The project workspace decides what it can show from these props: the
+     * history list polls while a revision is `processing`, and the publish and
+     * restore controls are gated on `status === 'ready'`. If the payload stops
+     * exposing the status — or renames it — the UI would silently offer actions
+     * the server rejects, so the contract is pinned here.
+     */
+    public function test_the_project_page_exposes_revision_status_and_permissions_for_the_ui(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Kontrak UI', 'kontrak-ui');
+        $service = app(SiteDeploymentService::class);
+        $ready = $service->deployUpload($project, $owner, $this->htmlUpload('<h1>Siap</h1>'));
+
+        $this->actingAs($owner)
+            ->get(route('projects.show', $project))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('projects/show')
+                ->where('project.canPublish', true)
+                ->where('project.canUpdate', true)
+                ->where('project.lockVersion', $project->fresh()->lock_version)
+                ->where('deployments.data.0.id', $ready->id)
+                ->where('deployments.data.0.status', Deployment::STATUS_READY)
+                ->where('deployments.data.0.isWorking', true)
+                ->has('deployments.data.0.heartbeatAt')
+                ->has('deployments.data.0.failureReason'));
+    }
+
     public function test_other_users_cannot_manage_a_project(): void
     {
         $owner = User::factory()->create();
