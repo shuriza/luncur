@@ -11,16 +11,20 @@ perlu menyiapkan VPS, Nginx, basis data, dan sertifikat sendiri.
 - **Antrean:** driver basis data (opsional untuk unggahan)
 - **Lisensi:** MIT
 
+![Dashboard Luncur](docs/screenshots/dashboard.png)
+
 ---
 
 ## Daftar isi
 
+- [Galeri antarmuka](#galeri-antarmuka)
 - [Konsep inti](#konsep-inti)
 - [Menjalankan secara lokal](#menjalankan-secara-lokal)
 - [Alur kerja](#alur-kerja)
 - [Kontrak URL publik](#kontrak-url-publik)
-- [Kolaborasi dan paket](#kolaborasi-dan-paket)
+- [Redirect URL](#redirect-url)
 - [API untuk pipeline CI](#api-untuk-pipeline-ci)
+- [Panel operator](#panel-operator)
 - [Batas dan keamanan](#batas-dan-keamanan)
 - [Perintah artisan](#perintah-artisan)
 - [Konfigurasi](#konfigurasi)
@@ -28,6 +32,88 @@ perlu menyiapkan VPS, Nginx, basis data, dan sertifikat sendiri.
 - [Pengujian dan pemeriksaan](#pengujian-dan-pemeriksaan)
 - [Kesiapan produksi](#kesiapan-produksi)
 - [Struktur proyek](#struktur-proyek)
+- [Kolaborasi dan paket](#kolaborasi-dan-paket)
+
+---
+
+## Galeri antarmuka
+
+Semua gambar diambil dari instalasi lokal aplikasi ini.
+
+### Halaman publik
+
+Halaman depan untuk pengunjung yang belum masuk.
+
+![Halaman depan](docs/screenshots/welcome.png)
+
+### Autentikasi
+
+| Masuk                                  | Daftar akun                                       |
+| -------------------------------------- | ------------------------------------------------- |
+| ![Masuk](docs/screenshots/login.png)   | ![Daftar](docs/screenshots/register.png)          |
+
+| Lupa kata sandi                                          |
+| -------------------------------------------------------- |
+| ![Lupa kata sandi](docs/screenshots/forgot-password.png) |
+
+### Dasbor proyek
+
+Daftar proyek dengan pencarian, filter status, dan kartu ringkasan paket.
+
+![Dasbor](docs/screenshots/dashboard.png)
+
+### Ruang kerja proyek
+
+| Pratinjau                                      | File & editor                                     |
+| ---------------------------------------------- | ------------------------------------------------- |
+| ![Pratinjau](docs/screenshots/project-preview.png) | ![Editor](docs/screenshots/project-files.png) |
+
+| Riwayat revisi                                  | Statistik                                       |
+| ----------------------------------------------- | ----------------------------------------------- |
+| ![Riwayat](docs/screenshots/project-history.png) | ![Statistik](docs/screenshots/project-analytics.png) |
+
+| Pengaturan rilis                                  | Anggota tim                                    |
+| ------------------------------------------------- | ---------------------------------------------- |
+| ![Pengaturan](docs/screenshots/project-settings.png) | ![Anggota](docs/screenshots/project-members.png) |
+
+### Bandingkan dan diff revisi
+
+| Bandingkan dua revisi                      | Diff baris demi baris                    |
+| ------------------------------------------ | ---------------------------------------- |
+| ![Bandingkan](docs/screenshots/compare.png) | ![Diff](docs/screenshots/diff.png)       |
+
+### Website publik
+
+Situs yang sudah dipublikasikan disajikan dari rilis, bukan dari ruang kerja.
+
+![Situs publik](docs/screenshots/public-site.png)
+
+### Penyimpanan, aktivitas, dan sampah
+
+| Penyimpanan                                | Aktivitas                                  |
+| ------------------------------------------ | ------------------------------------------ |
+| ![Penyimpanan](docs/screenshots/storage.png) | ![Aktivitas](docs/screenshots/activity.png) |
+
+| Sampah                                  |
+| --------------------------------------- |
+| ![Sampah](docs/screenshots/trash.png)   |
+
+### Pengaturan akun
+
+| Paket akun                              | Token API                               |
+| --------------------------------------- | --------------------------------------- |
+| ![Paket](docs/screenshots/plans.png)    | ![Token](docs/screenshots/tokens.png)   |
+
+| Sesi perangkat                                | Profil                                    |
+| --------------------------------------------- | ----------------------------------------- |
+| ![Sesi](docs/screenshots/sessions.png)        | ![Profil](docs/screenshots/profile.png)   |
+
+### Panel operator
+
+Hanya untuk akun pada `LUNCUR_OPERATOR_EMAILS`. Menampilkan status platform,
+penetapan paket akun, dan audit aktivitas lintas akun.
+
+![Panel operator](docs/screenshots/operator.png)
 
 ---
 
@@ -99,6 +185,20 @@ npm install && npm run build
 php artisan serve
 ```
 
+### Akun operator lokal
+
+Isi `LUNCUR_OPERATOR_EMAILS` di `.env`, lalu bersihkan cache konfigurasi:
+
+```dotenv
+LUNCUR_OPERATOR_EMAILS=operator@example.com
+```
+
+```bash
+php artisan config:clear
+```
+
+Akun dengan email tersebut dapat membuka `/operator`.
+
 ---
 
 ## Alur kerja
@@ -155,6 +255,10 @@ dikonfigurasi, jadi tidak ada pembelian atau perpanjangan otomatis.
 Saat `LUNCUR_CONTENT_URL` diisi, `public_url` dan awalan aset memakai origin
 tersebut, dan CSP mengizinkan aplikasi membingkai konten dari origin terpisah.
 
+Capability pratinjau (`/p/{token}`) dan tautan berbagi (`/sh/{token}`) dicabut
+segera saat proyek ditangguhkan atau dipindahkan ke sampah: token yang masih
+berlaku tidak lagi menyajikan apa pun.
+
 ---
 
 ## Redirect URL
@@ -209,6 +313,10 @@ curl -X POST "$BASE/api/projects/$PROJECT_ID/deployments" \
      -F "upload=@site.zip" \
      -F "idempotency_key=$GITHUB_RUN_ID"
 
+# Status satu revisi                               butuh scope: deploy
+curl -H "Authorization: Bearer $LUNCUR_TOKEN" \
+     "$BASE/api/projects/$PROJECT_ID/deployments/$DEPLOYMENT_ID"
+
 # Publikasikan revisi                              butuh scope: publish
 curl -X POST "$BASE/api/projects/$PROJECT_ID/publish" \
      -H "Authorization: Bearer $LUNCUR_TOKEN" \
@@ -222,10 +330,67 @@ menjalankan skrip build apa pun: pipeline membangun situs di runner-nya sendiri
 lalu mengirim hasilnya. Contoh workflow lengkap ada di
 [`.github/workflows/deploy-example.yml`](.github/workflows/deploy-example.yml).
 
+### Mode antrean
+
+Saat `LUNCUR_QUEUE_DEPLOYMENTS=true`, unggahan lewat API **tidak** diproses di
+dalam request. Responsnya `202 Accepted` dengan status `processing`, dan pipeline
+harus menunggu revisi selesai dengan memanggil endpoint status:
+
+```json
+{
+    "deployment_id": "01H...",
+    "file_count": 0,
+    "total_size": 0,
+    "status": "processing"
+}
+```
+
+Endpoint status mengembalikan `status` (`processing`, `ready`, atau `failed`),
+`failure_reason`, `heartbeat_at`, serta ukuran yang dipesan:
+
+```json
+{
+    "deployment_id": "01H...",
+    "status": "ready",
+    "failure_reason": null,
+    "file_count": 12,
+    "total_size": 204800,
+    "reserved_size": 0,
+    "heartbeat_at": "2026-10-01T09:30:00+00:00"
+}
+```
+
+Saat antrean nonaktif, unggahan diproses langsung dan responsnya `201 Created`
+dengan status `ready`.
+
 Kuncinya bersifat per proyek, jadi satu pipeline yang men-deploy beberapa situs
 boleh memakai `$GITHUB_RUN_ID` yang sama di semuanya. Untuk unggahan, sidik jari
 yang dibandingkan adalah isi arsip, bukan namanya: mengirim ulang kunci yang
 sama dengan arsip yang **berbeda** ditolak sebagai benturan, bukan diputar ulang.
+
+---
+
+## Panel operator
+
+Panel operator (`/operator`) hanya dapat dibuka akun pada
+`LUNCUR_OPERATOR_EMAILS`; akun lain mendapat `403`. Panel ini mengatur status
+layanan platform dan **tidak** memberi akses otomatis ke isi website privat.
+
+Yang tersedia:
+
+- **Status platform:** jumlah proyek, revisi, proyek di sampah, proyek
+  ditangguhkan, antrean job, job gagal, ruang disk, dan masalah penyimpanan.
+- **Penangguhan proyek:** menangguhkan atau membuka penangguhan tanpa menghapus
+  file. Setiap tindakan tercatat sebagai aktivitas proyek.
+- **Paket akun:** menetapkan tier akun lewat
+  `PATCH /operator/accounts/{user}/plan`. Perubahan dicatat sebagai
+  `account_plan_changed`; pengguna tidak dapat mengubah paketnya sendiri.
+- **Audit platform:** daftar aktivitas terbaru lintas akun dan proyek.
+- **Bersihkan penyimpanan platform:** pembersihan seluruh tenant untuk artefak
+  yang terbukti tidak dirujuk dan lebih tua dari satu jam.
+
+Penghapusan permanen bersifat dua tahap di semua jalur: proyek harus berada di
+sampah sebelum dapat di-purge, termasuk dari panel operator.
 
 ---
 
@@ -288,8 +453,9 @@ menetapkan 25 proyek/5 GB dan mengaktifkan undangan. Akun yang telah ada
 sebelum penegakan paket dimigrasikan ke `legacy` dengan batas 10 GB agar tidak
 kehilangan akses. Undangan berlaku tujuh hari, hanya untuk email yang sama dan
 terverifikasi. Peran: `viewer` baca; `editor` ubah dan terbitkan; `admin` juga
-mengelola anggota dan setelan. Hanya owner yang menghapus proyek. Pembayaran,
-invoice, webhook, dan penagihan otomatis belum tersedia; operator mengubah tier.
+mengelola anggota dan setelan — tetapi hanya owner yang dapat mengundang admin
+baru dan menghapus proyek. Pembayaran, invoice, webhook, dan penagihan otomatis
+belum tersedia; operator mengubah tier.
 
 ---
 
@@ -305,9 +471,19 @@ php artisan luncur:purge-trash       # hapus permanen proyek kedaluwarsa
 untuk hal yang tidak dapat diverifikasi — misalnya mailer `log`, yang berarti
 tautan verifikasi dan reset kata sandi tidak akan pernah sampai. Yang juga
 dilaporkan: status wajib-verifikasi email, migrasi yang tertunda, direktori
-revisi yang hilang atau tidak lengkap, dan antrean yang aktif dengan pekerjaan
-yang menunggu. Antrean yang aktif tanpa pekerjaan menunggu dianggap sehat, bukan
-peringatan.
+revisi yang hilang atau tidak lengkap, antrean yang aktif dengan pekerjaan yang
+menunggu, dan **jendela `retry_after` antrean**. Antrean yang aktif tanpa
+pekerjaan menunggu dianggap sehat, bukan peringatan.
+
+Saat `LUNCUR_QUEUE_DEPLOYMENTS=true`, `retry_after` harus **lebih besar** dari
+timeout job deployment (`ProcessDeploymentJob::TIMEOUT_SECONDS`, 600 detik).
+Bila tidak, job dapat diambil ulang sebelum attempt pertama selesai dan
+diproses ganda — `luncur:doctor` menandainya sebagai `GAGAL`:
+
+```dotenv
+QUEUE_CONNECTION=database
+DB_QUEUE_RETRY_AFTER=660
+```
 
 `luncur:purge-trash` menerima `--days=` untuk menimpa jendela retensi.
 Override yang kosong, bukan angka, atau nol **ditolak dengan exit code non-nol**
@@ -395,12 +571,6 @@ tautan aktif tidak pernah dihapus. Retensi bersifat otomatis untuk sampah:
 `luncur:purge-trash` membebaskan berkas proyek di sampah setelah jendela
 retensi.
 
-**Panel operator** (`/operator`, hanya untuk `LUNCUR_OPERATOR_EMAILS`) menampilkan
-hitungan setiap kategori untuk seluruh platform dan menyediakan tombol
-**Bersihkan penyimpanan platform**. Setelah dijalankan, jumlah yang dibersihkan
-dan yang dipertahankan dilaporkan kembali di halaman yang sama. Akun non-operator
-mendapat `403`, baik untuk halamannya maupun untuk rutenya.
-
 Cadangan proyek memakai format portabel berversi (versi `1`), memuat hash dan
 ukuran setiap file untuk divalidasi saat impor, dan tidak memuat kredensial apa
 pun. Impor menghasilkan draft baru milik pengimpor.
@@ -430,11 +600,12 @@ composer ci:check    # pemeriksaan frontend + tipe + test
 Terpisah:
 
 ```bash
-php artisan test                     # 266 test, 1857 asersi (hasil verifikasi roadmap)
+php artisan test                     # 276 test, 1930 asersi
 php vendor/bin/phpstan analyse       # 0 error
 php vendor/bin/pint --test           # format PHP
 npm run check                        # lint + format frontend
 npm run types:check                  # tsc --noEmit
+npm run build                        # aset produksi
 ```
 
 ---
@@ -447,7 +618,8 @@ dikonfigurasi sebelum dipakai publik:
 - **SMTP nyata.** Bawaan `MAIL_MAILER=log` hanya menulis ke berkas; password
   reset, verifikasi email, dan undangan anggota tidak akan terkirim.
 - **HTTPS + `SESSION_SECURE_COOKIE=true`**, dan `APP_DEBUG=false`.
-- **Worker antrean + scheduler** bila `LUNCUR_QUEUE_DEPLOYMENTS` diaktifkan.
+- **Worker antrean + scheduler** bila `LUNCUR_QUEUE_DEPLOYMENTS` diaktifkan,
+  dengan `retry_after` lebih besar dari timeout job.
 - **DNS dan TLS** untuk domain kustom. Luncur memverifikasi kepemilikan melalui
   catatan TXT, tetapi penerbitan sertifikat adalah pekerjaan reverse proxy
   (mis. Caddy atau certbot) — tidak ada sertifikat yang dipalsukan di sini.
@@ -473,6 +645,7 @@ app/
     ├── SiteDeploymentService.php    # revisi, operasi file, manifest
     ├── SiteResponseService.php      # penyajian + rewrite aset + sandbox
     ├── ProjectAccessService.php     # berbagi, domain, token
+    ├── AccountPlanService.php       # paket akun + penetapan tier
     ├── StorageQuotaService.php      # kuota + reservasi
     ├── StorageMaintenanceService.php # rekonsiliasi database ↔ filesystem
     ├── DeploymentDiffService.php    # diff baris terbatas
@@ -482,6 +655,8 @@ resources/js/
 ├── components/           # file-explorer, editor-panel, revision-history, …
 ├── hooks/                # draft lokal (IndexedDB)
 └── pages/                # dashboard, projects, activity, storage, operator, …
+
+docs/screenshots/         # gambar antarmuka yang dipakai README ini
 ```
 
 ---
@@ -501,15 +676,15 @@ Pemilik proyek dapat mengundang email terverifikasi melalui tab **Anggota**.
 Undangan berlaku tujuh hari dan dapat dicabut; penerima harus masuk dengan
 alamat email persis yang diundang. Peran `viewer` hanya membaca, `editor`
 mengubah dan menerbitkan, dan `admin` juga mengelola anggota serta setelan.
-Pemilik saja yang dapat menghapus proyek atau mengubah slug/nama. Operator
-tidak memperoleh akses ke isi proyek privat.
+Pemilik saja yang dapat menghapus proyek atau mengubah slug/nama, dan hanya
+owner yang dapat mengundang admin baru. Operator tidak memperoleh akses ke isi
+proyek privat.
 
-Tier paket saat ini adalah batas produk, bukan integrasi pembayaran. Operator dapat
-menetapkan tier akun dari **Panel operator** melalui route internal
+Tier paket saat ini adalah batas produk, bukan integrasi pembayaran. Operator
+dapat menetapkan tier akun dari **Panel operator** melalui
 `PATCH /operator/accounts/{user}/plan`; perubahan dicatat sebagai aktivitas
-`account_plan_changed`. Pengguna tidak dapat mengubah paketnya sendiri. Lihat
-**Paket akun** untuk batas. Integrasi pembayaran, webhook, invoice, dan siklus
-langganan belum tersedia.
+`account_plan_changed`. Pengguna tidak dapat mengubah paketnya sendiri.
+Integrasi pembayaran, webhook, invoice, dan siklus langganan belum tersedia.
 
 ---
 
