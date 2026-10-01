@@ -5,6 +5,7 @@ use App\Http\Controllers\ActivityController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\DeploymentController;
 use App\Http\Controllers\DeploymentFileController;
+use App\Http\Controllers\HealthController;
 use App\Http\Controllers\OperatorController;
 use App\Http\Controllers\ProjectBackupController;
 use App\Http\Controllers\ProjectConfigurationController;
@@ -18,6 +19,14 @@ use App\Http\Controllers\TrashController;
 use Illuminate\Support\Facades\Route;
 
 Route::inertia('/', 'welcome')->name('home');
+
+/*
+ * Readiness probes for a load balancer or uptime monitor. Unauthenticated by
+ * design — the caller is infrastructure — so they report status labels only,
+ * never the reasons. Those live in `luncur:doctor` and the operator panel.
+ */
+Route::get('healthz', [HealthController::class, 'health'])->name('health');
+Route::get('readyz', [HealthController::class, 'ready'])->name('ready');
 
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('dashboard', DashboardController::class)->name('dashboard');
