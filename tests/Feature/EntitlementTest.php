@@ -48,8 +48,8 @@ class EntitlementTest extends TestCase
     }
 
     /**
-     * A cancelled subscription keeps working until the paid period ends, then
-     * lapses. Only then does the account fall back to its assigned plan.
+     * A cancelled subscription keeps working until the paid period ends — the
+     * policy the model documents — and lapses only after that period is gone.
      */
     public function test_a_cancelled_subscription_grants_until_the_period_ends(): void
     {
@@ -64,15 +64,13 @@ class EntitlementTest extends TestCase
         ]);
 
         $resolver = app(EntitlementResolver::class);
-        $this->assertSame('starter', $resolver->effectivePlanKey($user), 'A cancelled subscription must not grant.');
 
-        // A cancellation that still has a paid period left is represented as
-        // active-until-period-end, which is what a provider sends.
-        $subscription->update(['status' => Subscription::STATUS_ACTIVE]);
-        $this->assertSame('studio', $resolver->effectivePlanKey($user->fresh()));
+        // Still inside the paid period: entitlement survives the cancellation.
+        $this->assertSame('studio', $resolver->effectivePlanKey($user));
 
+        // Once the paid period is gone, so is the entitlement.
         $subscription->update(['current_period_end' => Carbon::now()->subDay()]);
-        $this->assertSame('starter', $resolver->effectivePlanKey($user->fresh()), 'An expired period must lapse.');
+        $this->assertSame('starter', $resolver->effectivePlanKey($user->fresh()));
     }
 
     /**
@@ -219,5 +217,86 @@ class EntitlementTest extends TestCase
                 ->where('paymentStatus', 'active')
                 ->where('plans.1.collaboration', false)
                 ->where('plans.2.collaboration', true));
+    }
+
+    /**
+     * The dashboard reports one plan consistently: the key and the label must
+     * both come from the effective entitlement, not one from each source.
+     */
+    public function test_the_dashboard_stats_report_the_effective_plan(): void
+    {
+        $user = User::factory()->create(['plan' => 'starter']);
+        Subscription::create([
+            'user_id' => $user->id,
+            'provider' => 'stripe',
+            'subscription_id' => 'sub_dash',
+            'plan' => 'studio',
+            'status' => Subscription::STATUS_ACTIVE,
+            'current_period_end' => Carbon::now()->addMonth(),
+        ]);
+
+        $this->actingAs($user)
+            ->get(route('dashboard'))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('stats.plan', 'studio')
+                ->where('stats.planLabel', 'Studio'));
+    }
+
+    /**
+     * The webhook is the only unauthenticated path that can grant a plan, so an
+     * unsigned or wrongly-signed request must be refused, and the feature must
+     * be inert until a secret is configured.
+     */
+    public function test_the_billing_webhook_requires_a_valid_signature(): void
+    {
+        $user = User::factory()->create(['plan' => 'starter']);
+        $payload = [
+            'provider' => 'stripe',
+            'event_id' => 'evt_sig',
+            'user_id' => $user->id,
+            'subscription_id' => 'sub_sig',
+            'plan' => 'studio',
+            'status' => 'active',
+            'current_period_end' => Carbon::now()->addMonth()->toIso8601String(),
+        ];
+        $body = json_encode($payload, JSON_THROW_ON_ERROR);
+
+        // No secret configured: the endpoint is off, not open.
+        config(['luncur.billing_webhook_secret' => '']);
+        $this->call('POST', '/api/billing/webhook', [], [], [], [], $body)
+            ->assertStatus(503);
+        $this->assertSame('starter', app(EntitlementResolver::class)->effectivePlanKey($user->fresh()));
+
+        config(['luncur.billing_webhook_secret' => 'rahasia']);
+
+        // Wrong signature.
+        $this->call('POST', '/api/billing/webhook', [], [], [], [
+            'HTTP_ACCEPT' => 'application/json',
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_LUNCUR_SIGNATURE' => 'sha256=deadbeef',
+        ], $body)->assertStatus(401);
+        $this->assertSame('starter', app(EntitlementResolver::class)->effectivePlanKey($user->fresh()));
+
+        // Correct signature applies the event; a redelivery is a no-op.
+        $signature = 'sha256='.hash_hmac('sha256', $body, 'rahasia');
+        $headers = [
+            'HTTP_ACCEPT' => 'application/json',
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_LUNCUR_SIGNATURE' => $signature,
+        ];
+
+        $this->call('POST', '/api/billing/webhook', [], [], [], $headers, $body)
+            ->assertOk()
+            ->assertJsonPath('applied', true);
+
+        $this->assertSame('studio', app(EntitlementResolver::class)->effectivePlanKey($user->fresh()));
+
+        $this->call('POST', '/api/billing/webhook', [], [], [], $headers, $body)
+            ->assertOk()
+            ->assertJsonPath('applied', false)
+            ->assertJsonPath('status', 'duplicate');
+
+        $this->assertSame(1, Subscription::query()->where('user_id', $user->id)->count());
     }
 }

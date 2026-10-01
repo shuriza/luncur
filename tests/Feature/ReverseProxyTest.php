@@ -120,6 +120,36 @@ class ReverseProxyTest extends TestCase
     }
 
     /**
+     * Absolute application URLs are built from `APP_URL`, never from the request
+     * Host. Otherwise a spoofed `Host` (or `X-Forwarded-Host` when a proxy is
+     * trusted) would be echoed into public URLs, API payloads, and invitation
+     * mail, which is how a host-header poisoning attack redirects users and
+     * steals reset/invite links.
+     */
+    public function test_absolute_urls_use_the_configured_app_url_not_the_request_host(): void
+    {
+        config(['trustedproxy.proxies' => '*']);
+
+        $owner = User::factory()->create();
+        $project = $this->publishedProject($owner, 'Url', 'url');
+        $configured = rtrim((string) config('app.url'), '/');
+
+        // The public URL printed on the dashboard must not move with the host.
+        $this->withHeaders(['X-Forwarded-Host' => 'jahat.example.test'])
+            ->actingAs($owner)
+            ->get('http://jahat.example.test/dashboard')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('projects.data.0.publicUrl', $configured.'/s/url/')
+                ->where('apiBaseUrl', $configured.'/api'));
+
+        // The model helper itself ignores the ambient request host.
+        $this->withHeaders(['X-Forwarded-Host' => 'jahat.example.test'])
+            ->get('http://jahat.example.test/');
+        $this->assertSame($configured.'/s/url/', $project->fresh()->publicUrl());
+    }
+
+    /**
      * A verified host whose project is suspended or trashed must stop serving.
      * DNS ownership survives suspension; the right to serve does not.
      */

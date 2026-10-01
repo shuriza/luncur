@@ -519,6 +519,7 @@ defaultnya mati.
 | `require_email_verification` | `true` di produksi                   | Dapat dimatikan bila email belum dapat dikirim               |
 | `content_origin`             | kosong                               | Origin terpisah untuk konten publik                          |
 | `subscription_grace_days`    | `7`                                  | Jendela tenggang saat pembayaran langganan gagal             |
+| `billing_webhook_secret`     | kosong                               | Secret HMAC untuk `POST /api/billing/webhook`                |
 | `queue_deployments`          | `false`                              | Siapkan unggahan di worker                                   |
 
 Variabel `.env` terkait:
@@ -896,14 +897,22 @@ Kebijakan yang ditegakkan:
 - **`past_due`** tetap memberi entitlement selama jendela tenggang
   (`LUNCUR_SUBSCRIPTION_GRACE_DAYS`, default 7 hari), lalu lapses — pembayaran
   yang lambat tidak langsung mengunci pelanggan yang membayar.
-- **`canceled`** berhenti memberi entitlement; pembatalan yang masih menyisakan
-  periode berbayar dikirim penyedia sebagai `active` sampai periode itu habis.
+- **`canceled`** berhenti memberi entitlement, kecuali masih ada
+  `current_period_end` di masa depan: periode berbayar yang tersisa tetap
+  dihormati, sesuai `cancel_at_period_end` yang dikirim penyedia.
+
+**Webhook billing.** `POST /api/billing/webhook` menerima event netral
+(provider, event_id, user_id, plan, status, periode) dan memverifikasi header
+`X-Luncur-Signature: sha256=<hmac>` atas body mentah memakai
+`LUNCUR_BILLING_WEBHOOK_SECRET`. Bila secret kosong, endpoint menolak setiap
+permintaan (fitur mati) alih-alih menerima event tanpa tanda tangan. Payload
+penyedia diterjemahkan oleh integrasi; aplikasi tidak menafsirkan format
+penyedia mana pun.
 
 **Webhook idempoten.** `SubscriptionService::applyEvent()` mencatat id event
 penyedia di tabel `subscription_events` dengan indeks unik; event yang dikirim
-ulang dikenali dan tidak diterapkan dua kali. Verifikasi tanda tangan webhook
-adalah tanggung jawab integrasi (rahasia dan algoritmanya spesifik penyedia) dan
-tidak dilakukan di sini.
+ulang dikenali dan tidak diterapkan dua kali, termasuk bila dua kiriman datang
+bersamaan.
 
 **Override operator.** `PATCH /operator/accounts/{user}/entitlement-override`
 dengan `plan` dan `reason` wajib, serta `DELETE` pada path yang sama untuk

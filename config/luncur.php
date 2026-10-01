@@ -22,6 +22,16 @@ return [
     */
     'subscription_grace_days' => (int) env('LUNCUR_SUBSCRIPTION_GRACE_DAYS', 7),
 
+    /*
+    | Shared secret for verifying billing webhook signatures.
+    |
+    | The endpoint verifies `X-Luncur-Signature: sha256=<hmac>` over the raw
+    | request body. When empty the endpoint refuses every request rather than
+    | accepting unsigned events: an unauthenticated caller could otherwise grant
+    | itself any plan.
+    */
+    'billing_webhook_secret' => (string) env('LUNCUR_BILLING_WEBHOOK_SECRET', ''),
+
     // How long a trashed project keeps its files before `luncur:purge-trash`.
     'trash_days' => (int) env('LUNCUR_TRASH_DAYS', 7),
 

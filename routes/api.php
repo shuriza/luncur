@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\BillingWebhookController;
 use App\Http\Controllers\Api\DeploymentApiController;
 use Illuminate\Support\Facades\Route;
 
@@ -22,3 +23,13 @@ Route::middleware(['api', 'api.token', 'throttle:60,1'])->group(function (): voi
     Route::get('projects/{project}/deployments/{deployment}', [DeploymentApiController::class, 'deploymentStatus'])->name('api.deployments.status');
     Route::post('projects/{project}/publish', [DeploymentApiController::class, 'publish'])->name('api.deployments.publish');
 });
+
+/*
+ * Billing webhook. Unauthenticated by session/token by design — the caller is a
+ * payment provider — so it is verified by a shared-secret HMAC over the raw
+ * body instead, and refused outright when no secret is configured. It is
+ * throttled because it is a public endpoint that can write subscription state.
+ */
+Route::middleware(['api', 'throttle:120,1'])
+    ->post('billing/webhook', [BillingWebhookController::class, 'handle'])
+    ->name('api.billing.webhook');

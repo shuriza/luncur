@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Subscription;
 use App\Models\SubscriptionEvent;
 use App\Models\User;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -42,33 +43,39 @@ class SubscriptionService
      */
     public function applyEvent(array $payload): bool
     {
-        return DB::transaction(function () use ($payload): bool {
-            $alreadyProcessed = SubscriptionEvent::query()
-                ->where('provider', $payload['provider'])
-                ->where('event_id', $payload['event_id'])
-                ->exists();
+        try {
+            return DB::transaction(function () use ($payload): bool {
+                $alreadyProcessed = SubscriptionEvent::query()
+                    ->where('provider', $payload['provider'])
+                    ->where('event_id', $payload['event_id'])
+                    ->exists();
 
-            if ($alreadyProcessed) {
-                return false;
-            }
+                if ($alreadyProcessed) {
+                    return false;
+                }
 
-            // Record the event first: the unique index is the guard, so even a
-            // concurrent duplicate cannot slip past it.
-            SubscriptionEvent::create([
-                'provider' => $payload['provider'],
-                'event_id' => $payload['event_id'],
-                'processed_at' => Carbon::now(),
-            ]);
+                SubscriptionEvent::create([
+                    'provider' => $payload['provider'],
+                    'event_id' => $payload['event_id'],
+                    'processed_at' => Carbon::now(),
+                ]);
 
-            $user = User::query()->findOrFail($payload['user_id']);
-            $subscription = $this->upsertSubscription($user, $payload);
+                $user = User::query()->findOrFail($payload['user_id']);
+                $subscription = $this->upsertSubscription($user, $payload);
 
-            $this->plans->recordSubscriptionChange($user, $subscription, 'subscription_updated', [
-                'event_id' => $payload['event_id'],
-            ]);
+                $this->plans->recordSubscriptionChange($user, $subscription, 'subscription_updated', [
+                    'event_id' => $payload['event_id'],
+                ]);
 
-            return true;
-        });
+                return true;
+            });
+        } catch (UniqueConstraintViolationException) {
+            // Two deliveries of the same event can pass the existence check
+            // together; the unique index on (provider, event_id) refuses the
+            // loser's row. That is exactly the duplicate this method exists to
+            // drop, so report it as already processed instead of a 500.
+            return false;
+        }
     }
 
     /**
