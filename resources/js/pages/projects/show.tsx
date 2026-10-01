@@ -591,7 +591,7 @@ export default function ProjectShow({
         .filter((item) => item.status === 'ready')
         .map((item) => ({
             id: item.id,
-            label: `${new Date(item.publishedAt).toLocaleString('id-ID')} · ${item.source}${
+            label: `${item.publishedAt ? new Date(item.publishedAt).toLocaleString('id-ID') : 'Waktu belum tersedia'} · ${item.source}${
                 item.isWorking ? ' · ruang kerja' : ''
             }`,
         }));

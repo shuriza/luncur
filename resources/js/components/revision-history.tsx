@@ -19,7 +19,7 @@ export type Revision = {
     totalSize: number;
     status: string;
     failureReason: string | null;
-    publishedAt: string;
+    publishedAt: string | null;
     actor: string | null;
     isWorking: boolean;
     isPublished: boolean;
@@ -149,9 +149,11 @@ export default function RevisionHistory({
                                 )}
                             </div>
                             <p className="text-muted-foreground mt-1 text-xs">
-                                {new Date(revision.publishedAt).toLocaleString(
-                                    'id-ID',
-                                )}{' '}
+                                {revision.publishedAt
+                                    ? new Date(
+                                          revision.publishedAt,
+                                      ).toLocaleString('id-ID')
+                                    : 'Waktu belum tersedia'}{' '}
                                 · {revision.fileCount} file ·{' '}
                                 {formatBytes(revision.totalSize)}
                                 {revision.actor ? ` · ${revision.actor}` : ''}

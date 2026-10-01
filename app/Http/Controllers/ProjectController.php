@@ -170,7 +170,7 @@ class ProjectController extends Controller
 
                 'heartbeatAt' => $deployment->heartbeat_at?->toIso8601String(),
                 'ageSeconds' => max(0, (int) $deployment->created_at?->diffInSeconds(now())),
-                'publishedAt' => $deployment->published_at->toIso8601String(),
+                'publishedAt' => ($deployment->published_at ?? $deployment->created_at)?->toIso8601String(),
                 'actor' => $deployment->actor?->name,
                 'isWorking' => $deployment->id === $project->working_deployment_id,
                 'isPublished' => $deployment->id === $project->publishedRelease?->deployment_id,
