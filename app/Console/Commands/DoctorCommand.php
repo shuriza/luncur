@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Jobs\ProcessDeploymentJob;
 use App\Models\Deployment;
 use App\Services\StorageMaintenanceService;
 use Illuminate\Console\Command;
@@ -164,6 +165,7 @@ class DoctorCommand extends Command
     {
         $driver = (string) config('queue.default');
         $queued = (bool) config('luncur.queue_deployments');
+        $retryAfter = $this->queueRetryAfter();
 
         $this->add(
             'Driver antrean',
@@ -177,10 +179,21 @@ class DoctorCommand extends Command
             return;
         }
 
-        // Turning the queue on without a worker leaves every upload stuck in
-        // `processing`, so an unwatched queue is worse than no queue. The
-        // warning is only earned when something is actually waiting: an enabled
-        // queue with nothing pending is a healthy install, not a problem.
+        $timeoutRisk = $retryAfter !== null && $retryAfter <= ProcessDeploymentJob::TIMEOUT_SECONDS;
+        if ($timeoutRisk) {
+            $this->add(
+                'Waktu ulang antrean',
+                'fail',
+                "QUEUE_RETRY_AFTER={$retryAfter}s harus lebih besar dari timeout job ".ProcessDeploymentJob::TIMEOUT_SECONDS.'s; job dapat diproses ganda',
+            );
+        } else {
+            $this->add(
+                'Waktu ulang antrean',
+                'ok',
+                $retryAfter === null ? 'tidak dapat diperiksa' : "QUEUE_RETRY_AFTER={$retryAfter}s",
+            );
+        }
+
         try {
             $pending = (int) DB::table('jobs')->count();
             $processing = Deployment::query()
@@ -201,6 +214,14 @@ class DoctorCommand extends Command
                 ? 'aktif — tidak ada pekerjaan menunggu'
                 : "aktif — {$pending} pekerjaan menunggu, {$processing} revisi sedang diproses; jalankan `php artisan queue:work`",
         );
+    }
+
+    private function queueRetryAfter(): ?int
+    {
+        $connection = config('queue.connections.'.config('queue.default'));
+        $retryAfter = is_array($connection) ? ($connection['retry_after'] ?? null) : null;
+
+        return is_numeric($retryAfter) ? (int) $retryAfter : null;
     }
 
     private function checkDatabase(): void
