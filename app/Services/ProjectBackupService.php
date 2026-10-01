@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Concerns\ValidatesArchivePaths;
+use App\Models\ActivityEvent;
 use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\User;
@@ -26,6 +28,8 @@ use ZipArchive;
  */
 class ProjectBackupService
 {
+    use ValidatesArchivePaths;
+
     public const FORMAT_VERSION = '1';
 
     public function __construct(
@@ -114,8 +118,19 @@ class ProjectBackupService
      */
     public function import(User $owner, UploadedFile $upload): Project
     {
-        $extracted = $this->extract($upload);
-        $manifest = $this->readManifest($extracted);
+        $zip = new ZipArchive;
+        if ($zip->open($upload->getRealPath()) !== true) {
+            throw ValidationException::withMessages(['backup' => 'Berkas cadangan tidak dapat dibaca.']);
+        }
+
+        try {
+            $manifest = $this->readManifest($zip);
+            $configuration = $this->importedConfiguration($manifest);
+        } catch (\Throwable $exception) {
+            $zip->close();
+
+            throw $exception;
+        }
 
         $project = $this->projects->create(
             owner: $owner,
@@ -124,7 +139,7 @@ class ProjectBackupService
             // The archive carries the serving configuration, so an imported
             // site resumes with the routing and 404 document it was exported
             // with instead of silently reverting to the installation default.
-            configuration: $this->importedConfiguration($manifest),
+            configuration: $configuration,
         );
 
         $staging = $this->stagingDirectory();
@@ -133,16 +148,16 @@ class ProjectBackupService
             $verified = [];
             foreach ($manifest['files'] as $entry) {
                 $path = $this->safePath((string) $entry['path']);
-                $source = $extracted.DIRECTORY_SEPARATOR.'files'.DIRECTORY_SEPARATOR
-                    .str_replace('/', DIRECTORY_SEPARATOR, $path);
+                $source = 'files/'.$path;
 
-                if (! File::isFile($source)) {
+                $bytes = $zip->getFromName($source);
+
+                if (! is_string($bytes)) {
                     throw ValidationException::withMessages([
                         'backup' => "Cadangan tidak lengkap: {$path} tidak ditemukan.",
                     ]);
                 }
 
-                $bytes = File::get($source);
                 if (strlen($bytes) !== (int) $entry['size']
                     || hash('sha256', $bytes) !== (string) $entry['sha256']) {
                     throw ValidationException::withMessages([
@@ -172,28 +187,33 @@ class ProjectBackupService
             return $project->refresh();
         } catch (\Throwable $exception) {
             File::deleteDirectory($staging);
+            // A rejected import must not leave a creation event behind: the
+            // project is purged, the row would survive as a project-less event,
+            // and the feed would report an import that never happened.
+            ActivityEvent::query()->where('project_id', $project->id)->delete();
             $this->projects->purge($project);
 
             throw $exception;
         } finally {
-            File::deleteDirectory($extracted);
+            $zip->close();
         }
     }
 
     /**
      * @return array<string, mixed>
      */
-    private function readManifest(string $root): array
+    private function readManifest(ZipArchive $zip): array
     {
-        $path = $root.DIRECTORY_SEPARATOR.'luncur-backup.json';
-        if (! File::isFile($path)) {
+        $raw = $zip->getFromName('luncur-backup.json');
+
+        if (! is_string($raw)) {
             throw ValidationException::withMessages([
                 'backup' => 'Cadangan tidak memiliki manifest Luncur.',
             ]);
         }
 
         try {
-            $manifest = json_decode(File::get($path), true, flags: JSON_THROW_ON_ERROR);
+            $manifest = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
         } catch (\JsonException) {
             throw ValidationException::withMessages(['backup' => 'Manifest cadangan rusak.']);
         }
@@ -222,24 +242,91 @@ class ProjectBackupService
             }
         }
 
+        /*
+         * The manifest decides which paths get written, so it has to satisfy the
+         * same rule the deployment importer applies to an archive: no path a
+         * different platform would refuse, no duplicate entry, and no entry that
+         * is simultaneously a file and a directory. Without the last two, `a`
+         * and `a/b` would be written in whatever order the manifest lists them
+         * and fail as a raw filesystem error instead of a validation message.
+         */
+        $this->assertManifestPathsAreUnambiguous($files);
+
+        /*
+         * The archive's central directory states how large its contents are but
+         * is not obliged to be truthful, and the bytes are now read straight out
+         * of the archive rather than unpacked to a temporary tree, so this is
+         * the only place the ceiling can be applied before work begins. The
+         * per-entry size and hash checks below are what make the declared
+         * figures trustworthy for the files that are actually written.
+         */
+        $declared = 0;
+        foreach ($files as $entry) {
+            /** @var array{path: string, size: int} $entry */
+            $declared += max(0, (int) $entry['size']);
+        }
+
+        if ($declared > SiteDeploymentService::MAX_EXTRACTED_BYTES || ! $this->hasRoomFor($declared)) {
+            throw ValidationException::withMessages([
+                'backup' => 'Cadangan terlalu besar untuk dipulihkan pada server ini.',
+            ]);
+        }
+
         /** @var array<string, mixed> $manifest */
         return $manifest;
     }
 
     /**
+     * @param  array<int, mixed>  $files
+     */
+    private function assertManifestPathsAreUnambiguous(array $files): void
+    {
+        $seen = [];
+        $directories = [];
+
+        foreach ($files as $entry) {
+            /** @var array{path: string} $entry */
+            $path = $this->safePath($entry['path']);
+            $key = mb_strtolower($path, 'UTF-8');
+
+            if (isset($seen[$key]) || isset($directories[$key])) {
+                throw ValidationException::withMessages([
+                    'backup' => "Cadangan berisi path ganda atau konflik file/folder: {$path}.",
+                ]);
+            }
+
+            $seen[$key] = true;
+            $segments = explode('/', $path);
+            array_pop($segments);
+
+            $prefix = '';
+            foreach ($segments as $segment) {
+                $prefix = $prefix === '' ? $segment : $prefix.'/'.$segment;
+                $lower = mb_strtolower($prefix, 'UTF-8');
+
+                if (isset($seen[$lower])) {
+                    throw ValidationException::withMessages([
+                        'backup' => "Cadangan berisi path ganda atau konflik file/folder: {$path}.",
+                    ]);
+                }
+
+                $directories[$lower] = true;
+            }
+        }
+    }
+
+    /**
      * Read the serving configuration out of an untrusted manifest.
      *
-     * The archive is user input, so only the two known keys are honoured and
-     * only with values the release service would itself accept. Anything else
-     * falls back to the installation default rather than failing the import:
-     * the files are the payload, the configuration is a preference.
+     * Routing preferences tolerate older archives. Redirects must pass the
+     * same safety checks as publication before any project is created.
      *
      * @param  array<string, mixed>  $manifest
-     * @return array{routing: string, not_found: string|null}
+     * @return array{routing: string, not_found: string|null, redirects?: list<array{from: string, to: string, status: int}>}
      */
     private function importedConfiguration(array $manifest): array
     {
-        /** @var array{routing?: string, not_found?: string|null}|null $configuration */
+        /** @var array{routing?: string, not_found?: string|null, redirects?: mixed}|null $configuration */
         $configuration = is_array($manifest['configuration'] ?? null) ? $manifest['configuration'] : null;
 
         if ($configuration === null) {
@@ -252,104 +339,47 @@ class ProjectBackupService
         $routing = ($configuration['routing'] ?? null) === 'spa' ? 'spa' : 'static';
         $notFound = $configuration['not_found'] ?? null;
 
+        // An inherited 404 document is a preference, not the payload: carrying
+        // over a path the archive does not contain would leave the new draft
+        // pointing at a document that does not exist.
+        if (is_string($notFound) && $notFound !== '' && ! $this->manifestContains($manifest, $notFound)) {
+            $notFound = null;
+        }
+
         return [
             'routing' => $routing,
             'not_found' => is_string($notFound) && $notFound !== '' ? ltrim($notFound, '/') : null,
+            'redirects' => app(RedirectRules::class)->normalize($configuration['redirects'] ?? []),
         ];
     }
 
-    private function extract(UploadedFile $upload): string
-    {
-        $directory = $this->stagingDirectory();
-        $zip = new ZipArchive;
-
-        if ($zip->open($upload->getRealPath()) !== true) {
-            File::deleteDirectory($directory);
-
-            throw ValidationException::withMessages(['backup' => 'Berkas cadangan tidak dapat dibaca.']);
-        }
-
-        try {
-            $declared = 0;
-
-            for ($index = 0; $index < $zip->numFiles; $index++) {
-                $stat = $zip->statIndex($index);
-                if ($stat === false) {
-                    throw ValidationException::withMessages(['backup' => 'Daftar isi cadangan tidak dapat dibaca.']);
-                }
-
-                $name = str_replace('\\', '/', $stat['name']);
-                $this->safePath(rtrim($name, '/'));
-                $declared += max(0, (int) $stat['size']);
-            }
-
-            /*
-             * An archive's central directory states how large its contents are
-             * but is not obliged to be truthful, so this is only a first gate.
-             * The real guard is the free-space check below: extraction must not
-             * be able to fill the disk before the file count and byte limits in
-             * the deployment manifest are ever consulted.
-             */
-            if ($declared > SiteDeploymentService::MAX_EXTRACTED_BYTES || ! $this->hasRoomFor($declared)) {
-                throw ValidationException::withMessages([
-                    'backup' => 'Cadangan terlalu besar untuk dipulihkan pada server ini.',
-                ]);
-            }
-
-            if (! $zip->extractTo($directory)) {
-                throw ValidationException::withMessages(['backup' => 'Cadangan tidak dapat diekstrak.']);
-            }
-
-            if ($this->extractedBytes($directory) > SiteDeploymentService::MAX_EXTRACTED_BYTES) {
-                throw ValidationException::withMessages([
-                    'backup' => 'Isi cadangan melampaui batas 50 MB.',
-                ]);
-            }
-        } catch (\Throwable $exception) {
-            // A rejected archive must not leave its partial contents behind:
-            // the caller only cleans up after a successful extraction.
-            File::deleteDirectory($directory);
-
-            throw $exception;
-        } finally {
-            $zip->close();
-        }
-
-        return $directory;
-    }
-
     /**
-     * Measured after extraction, because the declared sizes cannot be trusted.
+     * @param  array<string, mixed>  $manifest
      */
-    private function extractedBytes(string $directory): int
+    private function manifestContains(array $manifest, string $path): bool
     {
-        $total = 0;
+        $needle = mb_strtolower(ltrim(str_replace('\\', '/', $path), '/'), 'UTF-8');
 
-        foreach (File::allFiles($directory) as $file) {
-            $total += (int) $file->getSize();
+        /** @var array<int, array{path: string}> $files */
+        $files = $manifest['files'];
+
+        foreach ($files as $entry) {
+            if (mb_strtolower($entry['path'], 'UTF-8') === $needle) {
+                return true;
+            }
         }
 
-        return $total;
+        return false;
     }
 
     private function safePath(string $path): string
     {
-        $normalized = trim(str_replace('\\', '/', $path), '/');
-
-        if ($normalized === '' || mb_check_encoding($normalized, 'UTF-8') === false
-            || mb_strlen($normalized, 'UTF-8') > 512 || str_starts_with($path, '/')) {
-            throw ValidationException::withMessages(['backup' => 'Cadangan berisi path yang tidak aman.']);
-        }
-
-        foreach (explode('/', $normalized) as $segment) {
-            if ($segment === '' || $segment === '.' || $segment === '..'
-                || mb_strlen($segment, 'UTF-8') > 255
-                || preg_match('/[<>:"|?*\x00-\x1F\x7F]|[. ]$/u', $segment) === 1) {
-                throw ValidationException::withMessages(['backup' => 'Cadangan berisi path yang tidak aman.']);
-            }
-        }
-
-        return $normalized;
+        return $this->assertSafeArchivePath(
+            path: $path,
+            field: 'backup',
+            unsafeMessage: 'Cadangan berisi path yang tidak aman.',
+            ambiguousMessage: 'Cadangan berisi path yang tidak aman.',
+        );
     }
 
     private function stagingDirectory(): string

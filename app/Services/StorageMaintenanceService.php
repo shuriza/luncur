@@ -22,30 +22,60 @@ class StorageMaintenanceService
     }
 
     /**
+     * With an owner id, only the artefacts that provably belong to that owner
+     * are reported: site directories are attributable through
+     * `sites/{projectId}/{deploymentId}` -> `projects.user_id`, including
+     * trashed projects. Staging, exports, backups, and parked uploads are named
+     * with random ULIDs and belong to nobody in particular, so a scoped run
+     * neither reports nor removes them.
+     *
      * @return array{
      *     orphan_directories: list<string>,
+     *     orphan_project_directories: list<string>,
      *     missing_directories: list<string>,
      *     incomplete_directories: list<string>,
      *     stale_staging: list<string>,
      *     stale_exports: list<string>,
+     *     stale_backups: list<string>,
      *     stale_incoming: list<string>
      * }
      */
-    public function inspect(): array
+    public function inspect(?int $ownerId = null): array
     {
         $orphans = [];
+        $orphanProjects = [];
         $missing = [];
         $incomplete = [];
         $referenced = [];
 
+        // A project in the trash still owns its files until it is purged, so
+        // the owner map is built without the soft-delete scope.
+        $owners = Project::withTrashed()->pluck('user_id', 'id')->all();
+
         foreach (Deployment::query()->with('files')->cursor() as $deployment) {
-            $project = Project::withTrashed()->find($deployment->project_id);
-            if ($project === null) {
+            $projectId = (string) $deployment->project_id;
+
+            if (! array_key_exists($projectId, $owners)) {
                 continue;
             }
 
-            $directory = storage_path("app/private/sites/{$project->id}/{$deployment->id}");
+            if ($ownerId !== null && (int) $owners[$projectId] !== $ownerId) {
+                continue;
+            }
+
+            $directory = storage_path("app/private/sites/{$projectId}/{$deployment->id}");
             $referenced[$this->key($directory)] = true;
+
+            /*
+             * Only a ready revision owns a directory: the commit that gives a
+             * revision its files is the same one that creates the directory.
+             * A failed or still-processing revision has never had one, so
+             * counting those as loss reported every rejected upload as data
+             * loss and made the verdict useless.
+             */
+            if (! $deployment->isReady()) {
+                continue;
+            }
 
             if (! File::isDirectory($directory)) {
                 $missing[] = $directory;
@@ -64,21 +94,57 @@ class StorageMaintenanceService
         // A fresh installation has no site directory yet, and a missing root is
         // "nothing to reconcile", not an error to raise at the operator.
         foreach (File::isDirectory($this->sitesRoot()) ? File::directories($this->sitesRoot()) : [] as $projectDirectory) {
-            foreach (File::directories($projectDirectory) as $deploymentDirectory) {
-                if (! isset($referenced[$this->key($deploymentDirectory)])) {
-                    $orphans[] = $deploymentDirectory;
-                }
+            $projectId = basename($projectDirectory);
+
+            // A directory that cannot be attributed to the caller is left out
+            // entirely: reporting it would authorise deleting another tenant's
+            // leftover.
+            if ($ownerId !== null && (! array_key_exists($projectId, $owners) || (int) $owners[$projectId] !== $ownerId)) {
+                continue;
+            }
+
+            $subdirectories = File::directories($projectDirectory);
+            $unreferenced = array_values(array_filter(
+                $subdirectories,
+                fn (string $directory): bool => ! isset($referenced[$this->key($directory)]),
+            ));
+
+            // A project-level directory is only condemned when its row is gone
+            // *and* nothing inside it is a referenced deployment: an
+            // unreferenced subdirectory alone does not convict the parent.
+            if (! array_key_exists($projectId, $owners) && $unreferenced === $subdirectories) {
+                $orphanProjects[] = $projectDirectory;
+
+                continue;
+            }
+
+            foreach ($unreferenced as $directory) {
+                $orphans[] = $directory;
             }
         }
 
         return [
             'orphan_directories' => $orphans,
+            'orphan_project_directories' => $orphanProjects,
             'missing_directories' => $missing,
             'incomplete_directories' => $incomplete,
-            'stale_staging' => $this->staleDirectories(storage_path('app/private/staging'), 3600),
-            'stale_exports' => $this->staleFiles(storage_path('app/private/exports'), 3600),
-            'stale_incoming' => $this->staleFiles($this->incomingRoot(), self::INCOMING_MINIMUM_AGE),
+            'stale_staging' => $ownerId === null ? $this->staleDirectories(storage_path('app/private/staging'), 3600) : [],
+            'stale_exports' => $ownerId === null ? $this->staleFiles(storage_path('app/private/exports'), 3600) : [],
+            'stale_backups' => $ownerId === null ? $this->staleFiles($this->backupsRoot(), 3600) : [],
+            'stale_incoming' => $ownerId === null ? $this->staleFiles($this->incomingRoot(), self::INCOMING_MINIMUM_AGE) : [],
         ];
+    }
+
+    /**
+     * Backup archives awaiting their response.
+     *
+     * `ProjectBackupService::export()` writes into this directory and the
+     * download response deletes the file after sending it; a request that dies
+     * in between leaves the archive behind, so it has to be swept here.
+     */
+    private function backupsRoot(): string
+    {
+        return storage_path('app/private/backups');
     }
 
     /**
@@ -117,15 +183,25 @@ class StorageMaintenanceService
      * Delete only artefacts that are provably unreferenced and old enough that
      * no in-flight request can still be writing them.
      *
-     * @return array{removed: int, kept: int}
+     * With an owner id the pass is confined to that owner's site directories;
+     * the shared, unattributable areas are left alone, because nothing proves
+     * who a staging directory or a parked upload belongs to.
+     *
+     * @return array{removed: int, kept: int, report: array<string, list<string>>}
      */
-    public function prune(int $minimumAgeSeconds = 3600): array
+    public function prune(int $minimumAgeSeconds = 3600, ?int $ownerId = null): array
     {
-        $report = $this->inspect();
+        $report = $this->inspect($ownerId);
         $removed = 0;
         $kept = 0;
 
-        foreach ([...$report['orphan_directories'], ...$report['stale_staging']] as $directory) {
+        $directories = [
+            ...$report['orphan_directories'],
+            ...$report['orphan_project_directories'],
+            ...$report['stale_staging'],
+        ];
+
+        foreach ($directories as $directory) {
             if (! $this->olderThan($directory, $minimumAgeSeconds)) {
                 $kept++;
 
@@ -136,7 +212,7 @@ class StorageMaintenanceService
             $removed++;
         }
 
-        foreach ($report['stale_exports'] as $file) {
+        foreach ([...$report['stale_exports'], ...$report['stale_backups']] as $file) {
             if (! $this->olderThan($file, $minimumAgeSeconds)) {
                 $kept++;
 
@@ -163,11 +239,19 @@ class StorageMaintenanceService
             $removed++;
         }
 
-        return ['removed' => $removed, 'kept' => $kept];
+        // The report is re-read after the pass so the caller can flash what is
+        // actually left, not what was found before deleting.
+        return ['removed' => $removed, 'kept' => $kept, 'report' => $this->inspect($ownerId)];
     }
 
     /**
-     * Describe what retention would remove, without removing anything.
+     * Describe which revisions nothing references, without removing anything.
+     *
+     * Revisions are immutable by design and no route deletes a single one, so
+     * this is information, not a reclaim plan: the bytes listed here are only
+     * freed by removing the project itself. That is why the plan takes no
+     * "keep the newest N" parameter — it could never change the outcome, since
+     * every release deployment is already protected.
      *
      * @return array{
      *     candidates: list<array{id: string, size: int, reason: string}>,
@@ -175,7 +259,7 @@ class StorageMaintenanceService
      *     protected: int
      * }
      */
-    public function retentionPlan(Project $project, int $keepReleases): array
+    public function retentionPlan(Project $project): array
     {
         $protectedIds = $project->releases()->pluck('deployment_id')->all();
         $protectedIds[] = $project->working_deployment_id;
@@ -188,14 +272,8 @@ class StorageMaintenanceService
         $reclaimable = 0;
         $protected = 0;
 
-        $deployments = $project->deployments()->latest('id')->get();
-        $published = $project->releases()->latest('id')->limit($keepReleases)->pluck('deployment_id')->all();
-
-        foreach ($deployments as $deployment) {
-            $isProtected = in_array($deployment->id, $protectedIds, true)
-                || in_array($deployment->id, $published, true);
-
-            if ($isProtected) {
+        foreach ($project->deployments()->latest('id')->get() as $deployment) {
+            if (in_array($deployment->id, $protectedIds, true)) {
                 $protected++;
 
                 continue;
@@ -204,7 +282,7 @@ class StorageMaintenanceService
             $candidates[] = [
                 'id' => $deployment->id,
                 'size' => (int) $deployment->total_size,
-                'reason' => 'Tidak dirujuk rilis, ruang kerja, atau link aktif.',
+                'reason' => 'Tidak dirujuk rilis, ruang kerja, atau link aktif. Revisi bersifat tetap: ruangnya hanya dibebaskan dengan menghapus proyek.',
             ];
             $reclaimable += (int) $deployment->total_size;
         }

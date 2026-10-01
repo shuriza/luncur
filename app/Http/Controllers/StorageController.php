@@ -18,9 +18,19 @@ use Inertia\Response;
  * whether the private store is consistent.
  *
  * Cleanup is never automatic here. The owner sees the plan, then decides.
+ *
+ * The ordinary actions are scoped to the caller's own account. Sweeping the
+ * whole machine — every tenant's leftover directories, staging, exports, and
+ * parked uploads — is an operator action (`prunePlatform`), because nothing
+ * about a shared artefact proves which account it belonged to.
  */
 class StorageController extends Controller
 {
+    /**
+     * Artefacts younger than this may still be in flight, so they are kept.
+     */
+    private const MINIMUM_ARTEFACT_AGE = 3600;
+
     public function __construct(
         private StorageQuotaService $quota,
         private StorageMaintenanceService $maintenance,
@@ -36,6 +46,9 @@ class StorageController extends Controller
         return Inertia::render('storage/index', [
             'quota' => $this->quota->summary($user),
             'freeSpace' => $this->maintenance->freeSpace(),
+            // Counts from the last inspect/prune, flashed by the redirect. A
+            // full scan on every page load would be far too expensive.
+            'maintenance' => $request->session()->get('maintenance'),
             'projects' => $projects->map(fn (Project $project): array => [
                 'id' => $project->id,
                 'name' => $project->name,
@@ -43,52 +56,117 @@ class StorageController extends Controller
                 'isTrashed' => $project->trashed(),
                 'usage' => $this->quota->projectUsage($project),
                 'deployments' => $project->deployments()->count(),
-                'retention' => $this->maintenance->retentionPlan($project, 5),
+                'retention' => $this->maintenance->retentionPlan($project),
             ]),
         ]);
     }
 
     /**
      * Remove artefacts that are provably unreferenced and old enough.
+     *
+     * Scoped to the caller: another account's directory is not this account's
+     * to delete, and the shared areas are not attributable at all.
      */
-    public function prune(): RedirectResponse
+    public function prune(Request $request): RedirectResponse
     {
-        $result = $this->maintenance->prune();
+        return $this->runPrune($request->user()->id);
+    }
 
-        return back()->with(
-            'success',
-            "{$result['removed']} berkas sementara dibersihkan, {$result['kept']} masih dipakai atau terlalu baru.",
-        );
+    /**
+     * Platform-wide maintenance pass: every tenant's leftovers.
+     */
+    public function prunePlatform(): RedirectResponse
+    {
+        Gate::authorize('operate');
+
+        return $this->runPrune(null);
+    }
+
+    private function runPrune(?int $ownerId): RedirectResponse
+    {
+        $result = $this->maintenance->prune(self::MINIMUM_ARTEFACT_AGE, $ownerId);
+
+        return back()
+            ->with('maintenance', $this->counts($result['report'], $result['removed'], $result['kept']))
+            ->with(
+                'success',
+                "{$result['removed']} berkas sementara dibersihkan, {$result['kept']} masih dipakai atau terlalu baru.",
+            );
     }
 
     /**
      * Report what the store looks like without changing anything.
      */
-    public function inspect(): RedirectResponse
+    public function inspect(Request $request): RedirectResponse
     {
-        $report = $this->maintenance->inspect();
+        $report = $this->maintenance->inspect($request->user()->id);
 
-        $count = count($report['orphan_directories'])
-            + count($report['missing_directories'])
-            + count($report['incomplete_directories'])
-            + count($report['stale_staging'])
-            + count($report['stale_exports']);
+        $count = $this->issueCount($report);
 
-        return back()->with(
-            'success',
-            $count === 0
-                ? 'Penyimpanan konsisten: tidak ada direktori yatim atau berkas sementara.'
-                : "Ditemukan {$count} hal yang perlu diperiksa pada penyimpanan.",
-        );
+        return back()
+            ->with('maintenance', $this->counts($report))
+            ->with(
+                'success',
+                $count === 0
+                    ? 'Penyimpanan konsisten: tidak ada direktori yatim atau berkas sementara.'
+                    : "Ditemukan {$count} hal yang perlu diperiksa pada penyimpanan.",
+            );
     }
 
     public function purgeProject(Project $project): RedirectResponse
     {
         Gate::authorize('forceDelete', $project);
 
+        // Deletion is two-stage: the project goes to the trash, and only then
+        // can it be purged. A live project reaching this route is a mistake,
+        // not a request to destroy it outright.
+        if (! $project->trashed()) {
+            return back()->with('error', 'Pindahkan proyek ke sampah sebelum menghapusnya permanen.');
+        }
+
         $this->deployments->deleteProjectFiles($project);
         $this->projects->purge($project);
 
         return back()->with('success', 'Proyek dan seluruh revisinya dihapus permanen.');
+    }
+
+    /**
+     * Every reported category counts towards the verdict. Leaving one out let
+     * the page report a consistent store while that category kept growing.
+     *
+     * @param  array<string, list<string>>  $report
+     */
+    private function issueCount(array $report): int
+    {
+        return count($report['orphan_directories'])
+            + count($report['orphan_project_directories'])
+            + count($report['missing_directories'])
+            + count($report['incomplete_directories'])
+            + count($report['stale_staging'])
+            + count($report['stale_exports'])
+            + count($report['stale_backups'])
+            + count($report['stale_incoming']);
+    }
+
+    /**
+     * Counts for the storage page's maintenance summary.
+     *
+     * @param  array<string, list<string>>  $report
+     * @return array<string, int|null>
+     */
+    private function counts(array $report, ?int $cleaned = null, ?int $kept = null): array
+    {
+        return [
+            'orphan_directories' => count($report['orphan_directories']),
+            'orphan_project_directories' => count($report['orphan_project_directories']),
+            'missing_directories' => count($report['missing_directories']),
+            'incomplete_directories' => count($report['incomplete_directories']),
+            'stale_staging' => count($report['stale_staging']),
+            'stale_exports' => count($report['stale_exports']),
+            'stale_backups' => count($report['stale_backups']),
+            'stale_incoming' => count($report['stale_incoming']),
+            'cleaned' => $cleaned,
+            'kept' => $kept,
+        ];
     }
 }

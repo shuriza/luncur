@@ -1,5 +1,29 @@
 import { Head, router } from '@inertiajs/react';
-import { Database, HardDrive, RefreshCcw, ShieldCheck } from 'lucide-react';
+import {
+    AlertTriangle,
+    Database,
+    HardDrive,
+    RefreshCcw,
+    ShieldCheck,
+} from 'lucide-react';
+
+/**
+ * Counts from the last inspect/prune, flashed onto the page by the redirect.
+ * A full scan on every load would be far too expensive, so this is null until
+ * the owner asks for one.
+ */
+type Maintenance = {
+    orphan_directories: number;
+    orphan_project_directories: number;
+    missing_directories: number;
+    incomplete_directories: number;
+    stale_staging: number;
+    stale_exports: number;
+    stale_backups: number;
+    stale_incoming: number;
+    cleaned: number | null;
+    kept: number | null;
+};
 
 type RetentionPlan = {
     candidates: Array<{ id: string; size: number; reason: string }>;
@@ -26,6 +50,7 @@ type Props = {
         percent: number;
     };
     freeSpace: number | null;
+    maintenance: Maintenance | null;
     projects: ProjectUsage[];
 };
 
@@ -37,7 +62,78 @@ function formatBytes(bytes: number): string {
     return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-export default function StorageIndex({ quota, freeSpace, projects }: Props) {
+/**
+ * The maintenance categories, in the order the page reports them.
+ *
+ * `scope` marks where a category can be observed at all: snapshot directories
+ * are attributable to an account through their project row, while staging,
+ * exports, backups, and parked uploads are named with random identifiers and
+ * belong to nobody in particular — a scoped run can neither see nor delete
+ * them, so they are only ever reported by the platform-wide operator pass.
+ */
+const categories: Array<{
+    key: keyof Omit<Maintenance, 'cleaned' | 'kept'>;
+    label: string;
+    scope: 'akun' | 'platform';
+    /** Files missing from a snapshot: real data loss, not leftover space. */
+    loss?: boolean;
+}> = [
+    {
+        key: 'orphan_directories',
+        label: 'Direktori revisi tanpa baris',
+        scope: 'akun',
+    },
+    {
+        key: 'orphan_project_directories',
+        label: 'Direktori proyek tanpa baris',
+        scope: 'akun',
+    },
+    {
+        key: 'missing_directories',
+        label: 'Baris tanpa direktori',
+        scope: 'akun',
+        loss: true,
+    },
+    {
+        key: 'incomplete_directories',
+        label: 'Snapshot tidak lengkap',
+        scope: 'akun',
+        loss: true,
+    },
+    {
+        key: 'stale_staging',
+        label: 'Staging lama',
+        scope: 'platform',
+    },
+    {
+        key: 'stale_exports',
+        label: 'Ekspor lama',
+        scope: 'platform',
+    },
+    {
+        key: 'stale_backups',
+        label: 'Cadangan lama',
+        scope: 'platform',
+    },
+    {
+        key: 'stale_incoming',
+        label: 'Unggahan tertinggal',
+        scope: 'platform',
+    },
+];
+
+export default function StorageIndex({
+    quota,
+    freeSpace,
+    maintenance,
+    projects,
+}: Props) {
+    const lossy =
+        maintenance === null
+            ? 0
+            : maintenance.missing_directories +
+              maintenance.incomplete_directories;
+
     return (
         <>
             <Head title="Penyimpanan" />
@@ -48,8 +144,13 @@ export default function StorageIndex({ quota, freeSpace, projects }: Props) {
                         Penyimpanan
                     </h1>
                     <p className="text-muted-foreground mt-1 text-sm">
-                        Setiap revisi disimpan permanen, jadi semuanya dihitung.
-                        Luncur tidak menghapus riwayat secara otomatis.
+                        Revisi bersifat tetap: satu revisi hanya hilang bersama
+                        proyeknya. Proyek di sampah dibersihkan otomatis oleh{' '}
+                        <code className="font-mono text-[11px]">
+                            luncur:purge-trash
+                        </code>{' '}
+                        setelah jendela retensi, atau lebih awal dari halaman
+                        Sampah.
                     </p>
                 </div>
 
@@ -135,12 +236,77 @@ export default function StorageIndex({ quota, freeSpace, projects }: Props) {
                         </button>
                     </div>
                     <p className="text-muted-foreground text-[10px] leading-4">
-                        Pembersihan hanya menyentuh berkas sementara dan
-                        direktori yatim yang lebih tua dari satu jam. Snapshot
-                        yang dirujuk rilis, ruang kerja, atau link aktif tidak
-                        pernah dihapus.
+                        Kedua tombol di atas hanya bekerja pada artefak milik
+                        akun ini: direktori snapshot yang dapat ditelusuri lewat
+                        proyek Anda. Snapshot yang dirujuk rilis, ruang kerja,
+                        atau link aktif tidak pernah dihapus, dan pembersihan
+                        hanya menyentuh artefak yang lebih tua dari satu jam.
+                        Staging, ekspor, cadangan, dan unggahan tertinggal tidak
+                        dapat dipetakan ke satu akun, jadi hanya operator yang
+                        dapat membersihkannya.
                     </p>
                 </section>
+
+                {maintenance !== null && (
+                    <section
+                        className="luncur-card space-y-3 rounded-2xl p-5"
+                        aria-label="Hasil pemeriksaan penyimpanan"
+                    >
+                        <h2 className="flex items-center gap-2 text-sm font-bold">
+                            {lossy > 0 ? (
+                                <AlertTriangle className="size-4 text-red-600" />
+                            ) : (
+                                <ShieldCheck className="size-4 text-blue-600" />
+                            )}
+                            Hasil pemeriksaan terakhir
+                        </h2>
+                        {maintenance.cleaned !== null && (
+                            <p className="text-xs font-semibold">
+                                {maintenance.cleaned} artefak dibersihkan,{' '}
+                                {maintenance.kept} masih dipakai atau terlalu
+                                baru.
+                            </p>
+                        )}
+                        <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                            {categories.map((category) => {
+                                const count = maintenance[category.key];
+
+                                return (
+                                    <div
+                                        key={category.key}
+                                        className={
+                                            category.loss && count > 0
+                                                ? 'rounded-lg bg-red-50 px-2 py-1.5 dark:bg-red-950/40'
+                                                : undefined
+                                        }
+                                    >
+                                        <dt className="text-muted-foreground text-[10px]">
+                                            {category.label}
+                                        </dt>
+                                        <dd
+                                            className={`font-bold ${category.loss && count > 0 ? 'text-red-700 dark:text-red-300' : ''}`}
+                                        >
+                                            {count}
+                                            <span className="text-muted-foreground ml-1 text-[9px] font-normal">
+                                                {category.scope === 'akun'
+                                                    ? 'akun ini'
+                                                    : 'platform'}
+                                            </span>
+                                        </dd>
+                                    </div>
+                                );
+                            })}
+                        </dl>
+                        {lossy > 0 && (
+                            <p className="rounded-lg bg-red-50 px-2 py-1.5 text-[11px] text-red-800 dark:bg-red-950/60 dark:text-red-300">
+                                Ada snapshot yang berkasnya hilang dari disk.
+                                Isinya tidak dapat dipulihkan dari sini —
+                                pulihkan dari cadangan portabel bila ada, atau
+                                unggah ulang.
+                            </p>
+                        )}
+                    </section>
+                )}
 
                 <section className="space-y-3">
                     <h2 className="flex items-center gap-2 text-sm font-bold">
@@ -176,8 +342,17 @@ export default function StorageIndex({ quota, freeSpace, projects }: Props) {
                                         {project.retention.candidates.length ===
                                         0
                                             ? 'Semua revisi masih dirujuk rilis, ruang kerja, atau link aktif.'
-                                            : `${project.retention.candidates.length} revisi tidak dirujuk; simulasi retensi dapat membebaskan ${formatBytes(project.retention.reclaimable)}. Penghapusan tetap manual.`}
+                                            : `${project.retention.candidates.length} revisi tidak dirujuk (${formatBytes(project.retention.reclaimable)}). Tidak ada yang menghapus satu revisi saja: ruang itu baru bebas bila proyeknya dihapus.`}
                                     </p>
+                                    {project.isTrashed && (
+                                        <p className="text-muted-foreground mt-1 text-[10px]">
+                                            Proyek ini di sampah; seluruh
+                                            berkasnya dibebaskan oleh
+                                            luncur:purge-trash setelah jendela
+                                            retensi, atau dengan penghapusan
+                                            permanen dari halaman Sampah.
+                                        </p>
+                                    )}
                                 </li>
                             ))}
                         </ul>

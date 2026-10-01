@@ -20,8 +20,17 @@ class PurgeTrashCommand extends Command
 
     public function handle(ProjectService $projects, SiteDeploymentService $deployments): int
     {
-        $days = (int) ($this->option('days') ?? config('luncur.trash_days', 7));
-        $cutoff = now()->subDays(max(0, $days));
+        $days = $this->retentionDays();
+
+        // A bad override is refused outright: falling back to zero would turn a
+        // typo into "everything in the trash is expired", which is permanent.
+        if ($days === null) {
+            $this->error('Opsi --days harus berupa angka bulat minimal 1.');
+
+            return self::FAILURE;
+        }
+
+        $cutoff = now()->subDays($days);
 
         $expired = Project::onlyTrashed()
             ->where('deleted_at', '<=', $cutoff)
@@ -39,5 +48,31 @@ class PurgeTrashCommand extends Command
             : "Menghapus permanen {$expired->count()} proyek dari sampah.");
 
         return self::SUCCESS;
+    }
+
+    /**
+     * The retention window in days, or null when the override is unusable.
+     *
+     * An empty or non-numeric `--days=` is an error, not zero: `(int)` would
+     * silently accept both and delete the entire trash.
+     */
+    private function retentionDays(): ?int
+    {
+        $override = $this->option('days');
+
+        // No option at all: the configured window applies.
+        if ($override === null) {
+            $configured = (int) config('luncur.trash_days', 7);
+
+            return $configured >= 1 ? $configured : null;
+        }
+
+        if (preg_match('/^\d+$/', trim($override)) === 1) {
+            $days = (int) trim($override);
+
+            return $days >= 1 ? $days : null;
+        }
+
+        return null;
     }
 }
