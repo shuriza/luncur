@@ -286,7 +286,10 @@ Memastikan custom domain dan content origin aman di reverse proxy nyata.
 
 ## Batch 7 — Production operations dan disaster recovery
 
-**Status:** sebelum production.
+**Status:** selesai (`HealthCheckService` + endpoint publik `/healthz` dan
+`/readyz`; baris kesiapan kritis di `luncur:doctor`; runbook operasional,
+contoh systemd, backup/restore drill, dan alert di README; test
+`OperationalReadinessTest`).
 
 ### Tujuan
 

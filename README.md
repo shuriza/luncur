@@ -472,8 +472,9 @@ untuk hal yang tidak dapat diverifikasi — misalnya mailer `log`, yang berarti
 tautan verifikasi dan reset kata sandi tidak akan pernah sampai. Yang juga
 dilaporkan: status wajib-verifikasi email, migrasi yang tertunda, direktori
 revisi yang hilang atau tidak lengkap, antrean yang aktif dengan pekerjaan yang
-menunggu, dan **jendela `retry_after` antrean**. Antrean yang aktif tanpa
-pekerjaan menunggu dianggap sehat, bukan peringatan.
+menunggu, **jendela `retry_after` antrean**, dan **kesiapan kritis**
+(basis data + penyimpanan) yang sama dengan `GET /readyz`. Antrean yang aktif
+tanpa pekerjaan menunggu dianggap sehat, bukan peringatan.
 
 Saat `LUNCUR_QUEUE_DEPLOYMENTS=true`, `retry_after` harus **lebih besar** dari
 timeout job deployment (`ProcessDeploymentJob::TIMEOUT_SECONDS`, 600 detik).
@@ -630,6 +631,129 @@ dikonfigurasi sebelum dipakai publik:
   itu dan sertifikat TLS harus diterbitkan di sana. TXT bukan bukti TLS.
 - **`LUNCUR_CONTENT_URL`** bila konten publik harus berada di origin terpisah
   dari aplikasi.
+
+---
+
+## Runbook operasional
+
+### Probe kesehatan
+
+Dua endpoint tanpa autentikasi untuk load balancer atau pemantau uptime. Keduanya
+hanya melaporkan label status — alasan lengkapnya ada di `luncur:doctor` dan
+panel operator, karena pesan pengecualian dapat memuat detail internal.
+
+| Endpoint       | Perilaku                                                                              |
+| -------------- | ------------------------------------------------------------------------------------- |
+| `GET /healthz` | Selalu `200`. Body memuat `status` (`ok`/`degraded`/`down`) dan status tiap komponen. |
+| `GET /readyz`  | `200` bila semua komponen **kritis** sehat, `503` bila tidak.                         |
+
+Komponen **kritis** (basis data, penyimpanan) menentukan boleh-tidaknya instance
+menerima trafik. Komponen **advisory** (antrean, email) hanya memengaruhi
+perilaku latar: instance tetap melayani, jadi antrean yang menumpuk atau mailer
+`log` menurunkan status ke `degraded` tetapi tidak mengeluarkan instance dari
+rotasi. Arahkan health check load balancer ke `/readyz`.
+
+### Worker antrean dan scheduler
+
+Worker dan scheduler harus diawasi proses supervisor. Contoh systemd:
+
+```ini
+# /etc/systemd/system/luncur-worker.service
+[Unit]
+Description=Luncur queue worker
+After=network.target
+
+[Service]
+User=www-data
+Restart=always
+RestartSec=5
+WorkingDirectory=/var/www/luncur
+ExecStart=/usr/bin/php artisan queue:work --sleep=3 --tries=3 --timeout=660
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```ini
+# /etc/systemd/system/luncur-scheduler.service
+[Unit]
+Description=Luncur scheduler
+After=network.target
+
+[Service]
+User=www-data
+Restart=always
+RestartSec=5
+WorkingDirectory=/var/www/luncur
+ExecStart=/usr/bin/php artisan schedule:work
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Container setara: jalankan `php artisan queue:work` sebagai proses utama satu
+container dan `php artisan schedule:work` di container lain, dengan kebijakan
+restart `always`.
+
+**Restart worker tidak menggandakan revisi.** Job yang sudah selesai tidak
+membuat revisi kedua bila pesannya dikirim ulang, jadi `systemctl restart` aman.
+
+### Backup dan restore
+
+Dua hal yang perlu dicadangkan, dan keduanya harus konsisten satu sama lain:
+
+1. **Database** — metadata proyek, rilis, revisi, anggota, dan token.
+2. **`storage/app/private`** — byte konten. `sites/` adalah satu-satunya salinan
+   isi revisi; `backups/`, `exports/`, `staging/`, dan `deployments/incoming/`
+   adalah area sementara dan tidak perlu dicadangkan.
+
+```bash
+# Contoh dump harian.
+php artisan down
+sqlite3 database/database.sqlite ".backup 'cadangan-$(date +%F).sqlite'"
+tar -C storage/app -czf "private-$(date +%F).tar.gz" private
+php artisan up
+```
+
+**Drill restore** (lakukan pada environment terisolasi, bukan produksi):
+
+1. Pulihkan database dan `storage/app/private` ke salinan bersih.
+2. `php artisan migrate --force` bila skema lebih baru.
+3. `php artisan luncur:doctor` — harus melaporkan basis data dan penyimpanan
+   sehat tanpa migrasi tertunda.
+4. Buka satu proyek dan pastikan halaman publiknya melayani. Bila ingin menguji
+   jalur cadangan portabel, ekspor satu revisi lewat tombol **Cadangan**, lalu
+   impor di akun lain dan publikasikan hasilnya — sebuah cadangan yang dapat
+   diimpor tetapi tidak dapat dilayani bukan cadangan.
+
+### Alert yang perlu dipasang
+
+| Sinyal                       | Sumber                                             | Ambang tindakan                                     |
+| ---------------------------- | -------------------------------------------------- | --------------------------------------------------- |
+| Basis data/penyimpanan turun | `/readyz` mengembalikan `503`                      | Halaman operator                                    |
+| Antrean menumpuk             | `luncur:doctor` — "Antrean deployment" `PERHATIAN` | Periksa worker                                      |
+| Revisi macet di `processing` | `luncur:doctor`; `luncur:reap-deployments`         | Pastikan scheduler berjalan                         |
+| `retry_after` ≤ timeout job  | `luncur:doctor` — `GAGAL`                          | Naikkan `DB_QUEUE_RETRY_AFTER`                      |
+| Ruang disk rendah            | `/healthz` — komponen `storage` `degraded`         | Tambah kapasitas atau jalankan `luncur:purge-trash` |
+| Inkonsistensi penyimpanan    | `luncur:doctor` — "Konsistensi berkas" `GAGAL`     | Selidiki kehilangan berkas                          |
+| Email gagal terkirim         | `luncur:doctor` — "Pengiriman email" `GAGAL`       | Betulkan konfigurasi SMTP                           |
+
+Rotasi log: aplikasi menulis ke `LOG_CHANNEL` yang dikonfigurasi. Gunakan
+rotasi tingkat sistem (mis. `logrotate` untuk `storage/logs/laravel.log`) atau
+driver `daily`; jangan biarkan berkas log tumbuh tanpa batas.
+
+### Rotasi kredensial
+
+- **`APP_KEY`.** Dipakai untuk enkripsi sesi dan cookie. Menggantinya
+  membatalkan semua sesi dan data terenkripsi yang ada; simpan di secret manager
+  dan rotasi hanya dengan jendela pemeliharaan. Jangan pernah commit `.env`.
+- **Token API.** Setiap token punya scope dan dapat dicabut dari halaman
+  **Token API**. Untuk insiden, cabut token yang terdampak alih-alih mengubah
+  `APP_KEY` (yang memaksa semua orang masuk ulang).
+- **Email operator.** Allowlist `LUNCUR_OPERATOR_EMAILS` menentukan siapa yang
+  dapat mengakses panel operator. Tinjau secara berkala.
+- Semua nilai rahasia berada di environment atau secret manager; tidak ada di
+  `README` ini maupun di repositori.
 
 ---
 

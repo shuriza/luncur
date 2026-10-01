@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Jobs\ProcessDeploymentJob;
 use App\Models\Deployment;
+use App\Services\HealthCheckService;
 use App\Services\StorageMaintenanceService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -28,7 +29,7 @@ class DoctorCommand extends Command
 
     private bool $failed = false;
 
-    public function handle(StorageMaintenanceService $maintenance): int
+    public function handle(StorageMaintenanceService $maintenance, HealthCheckService $health): int
     {
         $this->checkEnvironment();
         $this->checkUrl();
@@ -39,6 +40,7 @@ class DoctorCommand extends Command
         $this->checkContentOrigin();
         $this->checkPlans();
         $this->checkCustomDomainTarget();
+        $this->checkReadiness($health);
 
         $this->table(['Pemeriksaan', 'Status', 'Keterangan'], $this->rows);
 
@@ -313,6 +315,41 @@ class DoctorCommand extends Command
             str_starts_with($origin, 'https://')
                 ? $origin
                 : "{$origin} — perlu HTTPS dan reverse proxy ke aplikasi ini",
+        );
+    }
+
+    /**
+     * Mirror of `GET /readyz`: whether this instance may take traffic. Only the
+     * critical components count here — the advisory ones (queue, mail) have
+     * their own rows and must not decide readiness, or a log mailer would pull
+     * a perfectly serving instance out of rotation.
+     */
+    private function checkReadiness(HealthCheckService $health): void
+    {
+        $report = $health->report();
+        $labels = ['database' => 'basis data', 'storage' => 'penyimpanan'];
+
+        $worst = 'ok';
+        $summary = [];
+
+        foreach ($report['checks'] as $name => $check) {
+            if ($check['severity'] !== 'critical') {
+                continue;
+            }
+
+            $summary[] = $labels[$name].': '.$check['detail'];
+
+            if ($check['status'] !== 'ok') {
+                $worst = 'fail';
+            }
+        }
+
+        $this->add(
+            'Kesiapan (readyz)',
+            $worst,
+            $worst === 'ok'
+                ? 'siap menerima trafik — '.implode('; ', $summary)
+                : implode('; ', $summary),
         );
     }
 
