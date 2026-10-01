@@ -518,6 +518,7 @@ defaultnya mati.
 | `operator_emails`            | kosong                               | Allowlist akun operator                                      |
 | `require_email_verification` | `true` di produksi                   | Dapat dimatikan bila email belum dapat dikirim               |
 | `content_origin`             | kosong                               | Origin terpisah untuk konten publik                          |
+| `subscription_grace_days`    | `7`                                  | Jendela tenggang saat pembayaran langganan gagal             |
 | `queue_deployments`          | `false`                              | Siapkan unggahan di worker                                   |
 
 Variabel `.env` terkait:
@@ -861,7 +862,8 @@ referrer, query, maupun fingerprint.
 
 `starter`: 5 proyek/1 GB; `studio`: 25 proyek/5 GB dan kolaborasi; akun lama
 menggunakan `legacy` (10 GB) supaya migrasi tidak mengurangi kapasitas. Batas
-server-side juga menghitung proyek di sampah.
+server-side juga menghitung proyek di sampah. Kapabilitas kolaborasi dibaca dari
+definisi paket (`collaboration`), bukan dari nama paket yang di-hard-code.
 
 Pemilik proyek dapat mengundang email terverifikasi melalui tab **Anggota**.
 Undangan berlaku tujuh hari dan dapat dicabut; penerima harus masuk dengan
@@ -871,11 +873,49 @@ Pemilik saja yang dapat menghapus proyek atau mengubah slug/nama, dan hanya
 owner yang dapat mengundang admin baru. Operator tidak memperoleh akses ke isi
 proyek privat.
 
-Tier paket saat ini adalah batas produk, bukan integrasi pembayaran. Operator
-dapat menetapkan tier akun dari **Panel operator** melalui
-`PATCH /operator/accounts/{user}/plan`; perubahan dicatat sebagai aktivitas
-`account_plan_changed`. Pengguna tidak dapat mengubah paketnya sendiri.
-Integrasi pembayaran, webhook, invoice, dan siklus langganan belum tersedia.
+### Entitlement dan batas pembayaran
+
+Paket yang berlaku (entitlement efektif) dihitung di satu tempat —
+`EntitlementResolver` — dengan urutan prioritas:
+
+1. **Override operator** (menang), untuk insiden atau dukungan.
+2. **Langganan aktif** dari penyedia pembayaran, bila ada.
+3. **Penetapan langsung** `users.plan` oleh operator.
+
+Semua pemeriksaan kuota dan fitur (batas proyek, batas penyimpanan, kolaborasi)
+membaca entitlement efektif yang sama, sehingga tidak ada jalur yang memakai
+aturan berbeda.
+
+Status pembayaran disimpan terpisah dari paket: tabel `subscriptions` menyimpan
+`provider`, `customer_id`, `subscription_id`, `plan`, `status`,
+`current_period_end`, dan `grace_ends_at`. Aplikasi ini tidak memanggil penyedia
+mana pun dan tidak menafsirkan identitas penyedia; integrasi mengisi tabel ini.
+Kebijakan yang ditegakkan:
+
+- **`active`** memberi entitlement sampai `current_period_end`.
+- **`past_due`** tetap memberi entitlement selama jendela tenggang
+  (`LUNCUR_SUBSCRIPTION_GRACE_DAYS`, default 7 hari), lalu lapses — pembayaran
+  yang lambat tidak langsung mengunci pelanggan yang membayar.
+- **`canceled`** berhenti memberi entitlement; pembatalan yang masih menyisakan
+  periode berbayar dikirim penyedia sebagai `active` sampai periode itu habis.
+
+**Webhook idempoten.** `SubscriptionService::applyEvent()` mencatat id event
+penyedia di tabel `subscription_events` dengan indeks unik; event yang dikirim
+ulang dikenali dan tidak diterapkan dua kali. Verifikasi tanda tangan webhook
+adalah tanggung jawab integrasi (rahasia dan algoritmanya spesifik penyedia) dan
+tidak dilakukan di sini.
+
+**Override operator.** `PATCH /operator/accounts/{user}/entitlement-override`
+dengan `plan` dan `reason` wajib, serta `DELETE` pada path yang sama untuk
+membatalkannya. Override tidak mengubah `users.plan` maupun langganan, sehingga
+membatalkannya mengembalikan keadaan persis sebelumnya. Ketiganya dicatat
+sebagai aktivitas: `entitlement_override_set` dan `entitlement_override_cleared`.
+
+Penetapan paket langsung tetap tersedia melalui
+`PATCH /operator/accounts/{user}/plan` dan dicatat sebagai `account_plan_changed`.
+Pengguna tidak dapat mengubah paketnya sendiri. Integrasi pembayaran, invoice,
+dan halaman checkout belum tersedia — halaman **Paket akun** menyatakan ini apa
+adanya.
 
 ---
 

@@ -18,7 +18,11 @@ class StorageQuotaService
 {
     public function limit(): int
     {
-        return app(AccountPlanService::class)->storageLimit(auth()->user() ?? new User(['plan' => 'legacy']));
+        $user = auth()->user();
+
+        return $user instanceof User
+            ? app(AccountPlanService::class)->storageLimit($user)
+            : app(AccountPlanService::class)->storageLimit(new User(['plan' => 'legacy']));
     }
 
     public function used(User $user): int

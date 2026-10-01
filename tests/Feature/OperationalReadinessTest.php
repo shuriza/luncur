@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\ProcessDeploymentJob;
 use App\Models\Deployment;
 use App\Models\User;
 use App\Services\ProjectBackupService;
@@ -193,13 +194,13 @@ class OperationalReadinessTest extends TestCase
         $reserved = $project->deployments()->latest('id')->firstOrFail();
 
         $parked = null;
-        foreach (\Illuminate\Support\Facades\Storage::disk('local')->files('deployments/incoming') as $path) {
+        foreach (Storage::disk('local')->files('deployments/incoming') as $path) {
             $parked = $path;
             break;
         }
         $this->assertNotNull($parked, 'Upload was not parked for the worker.');
 
-        $job = new \App\Jobs\ProcessDeploymentJob(
+        $job = new ProcessDeploymentJob(
             deploymentId: $reserved->id,
             actorId: $owner->id,
             storedPath: $parked,

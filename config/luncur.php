@@ -8,10 +8,19 @@ return [
     'account_storage_bytes' => (int) env('LUNCUR_ACCOUNT_STORAGE_BYTES', 10737418240),
 
     'plans' => [
-        'legacy' => ['label' => 'Legacy', 'projects' => 10000, 'storage_bytes' => 10737418240],
-        'starter' => ['label' => 'Starter', 'projects' => 5, 'storage_bytes' => 1073741824],
-        'studio' => ['label' => 'Studio', 'projects' => 25, 'storage_bytes' => 5368709120],
+        'legacy' => ['label' => 'Legacy', 'projects' => 10000, 'storage_bytes' => 10737418240, 'collaboration' => false],
+        'starter' => ['label' => 'Starter', 'projects' => 5, 'storage_bytes' => 1073741824, 'collaboration' => false],
+        'studio' => ['label' => 'Studio', 'projects' => 25, 'storage_bytes' => 5368709120, 'collaboration' => true],
     ],
+
+    /*
+    | Grace window after a subscription payment fails, in days.
+    |
+    | During this window a `past_due` account keeps its entitlement, so a slow
+    | retry from the payment provider does not lock a paying customer out. After
+    | it lapses the account falls back to its assigned plan.
+    */
+    'subscription_grace_days' => (int) env('LUNCUR_SUBSCRIPTION_GRACE_DAYS', 7),
 
     // How long a trashed project keeps its files before `luncur:purge-trash`.
     'trash_days' => (int) env('LUNCUR_TRASH_DAYS', 7),
