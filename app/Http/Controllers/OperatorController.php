@@ -6,8 +6,9 @@ use App\Models\ActivityEvent;
 use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\User;
-use App\Services\ProjectService;
+use App\Services\EntitlementResolver;
 use App\Services\ProjectReleaseService;
+use App\Services\ProjectService;
 use App\Services\SiteDeploymentService;
 use App\Services\StorageMaintenanceService;
 use Illuminate\Http\RedirectResponse;
@@ -31,6 +32,7 @@ class OperatorController extends Controller
         private StorageMaintenanceService $maintenance,
         private SiteDeploymentService $deployments,
         private ProjectService $projects,
+        private EntitlementResolver $plans,
     ) {}
 
     public function index(Request $request): Response
@@ -46,6 +48,7 @@ class OperatorController extends Controller
         if ($auditProject !== '' && ! preg_match('/^[0-9A-HJKMNP-TV-Z]{26}$/i', $auditProject)) {
             $auditProject = '';
         }
+
         return Inertia::render('operator/index', [
             'projects' => Project::query()
                 ->with('user:id,name,email')
@@ -66,12 +69,20 @@ class OperatorController extends Controller
                 ->withCount('projects')
                 ->latest('created_at')
                 ->limit(100)
-                ->get(['id', 'name', 'email', 'plan'])
+                ->get(['id', 'name', 'email', 'plan', 'entitlement_override', 'entitlement_override_reason', 'entitlement_override_at'])
                 ->map(fn (User $user): array => [
                     'id' => $user->id,
                     'name' => $user->name,
                     'email' => $user->email,
+                    // The assigned plan and the effective plan are separate: an
+                    // override or an active subscription can make them differ,
+                    // and an operator must be able to see which is in force.
                     'plan' => $user->plan,
+                    'effectivePlan' => $this->plans->effectivePlanKey($user),
+                    'paymentStatus' => $this->plans->paymentStatus($user),
+                    'override' => $user->entitlement_override,
+                    'overrideReason' => $user->entitlement_override_reason,
+                    'overrideAt' => $user->entitlement_override_at?->toIso8601String(),
                     'projects' => $user->projects_count,
                 ]),
             'planOptions' => collect((array) config('luncur.plans', []))
@@ -80,6 +91,7 @@ class OperatorController extends Controller
                     'label' => $plan['label'],
                     'projects' => $plan['projects'],
                     'storage_bytes' => $plan['storage_bytes'],
+                    'collaboration' => (bool) ($plan['collaboration'] ?? false),
                 ])->values(),
             'audit' => (function () use ($auditAction, $auditProject) {
                 $query = ActivityEvent::query()
@@ -163,7 +175,10 @@ class OperatorController extends Controller
         return back()->with('success', 'Proyek dihapus permanen.');
     }
 
-    /** @param array<string, mixed> $details */
+    /**
+     * @param  array<string, mixed>  $details
+     * @return array<string, mixed>
+     */
     private function redactAuditDetails(array $details): array
     {
         $sensitive = ['token', 'token_hash', 'plaintext', 'password', 'secret', 'credential', 'content'];

@@ -6,10 +6,13 @@ type Plan = {
     label: string;
     projects: number;
     storage_bytes: number;
+    collaboration: boolean;
     managedBilling: false;
 };
 type Props = {
     currentPlan: string;
+    assignedPlan: string;
+    paymentStatus: string | null;
     plans: Plan[];
     paymentProvider: null;
     billingNotice: string;
@@ -21,7 +24,19 @@ function bytes(size: number): string {
         : `${Math.round(size / 1024 ** 2)} MB`;
 }
 
-export default function Plans({ currentPlan, plans, billingNotice }: Props) {
+const paymentLabel: Record<string, string> = {
+    active: 'Pembayaran aktif',
+    past_due: 'Pembayaran tertunda',
+    canceled: 'Langganan dibatalkan',
+};
+
+export default function Plans({
+    currentPlan,
+    assignedPlan,
+    paymentStatus,
+    plans,
+    billingNotice,
+}: Props) {
     return (
         <>
             <Head title="Paket akun" />
@@ -42,6 +57,14 @@ export default function Plans({ currentPlan, plans, billingNotice }: Props) {
                         ini.
                     </p>
                 </header>
+                {paymentStatus !== null && (
+                    <p className="text-muted-foreground text-xs">
+                        Status pembayaran:{' '}
+                        <span className="font-semibold">
+                            {paymentLabel[paymentStatus] ?? paymentStatus}
+                        </span>
+                    </p>
+                )}
                 <div
                     role="status"
                     className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-100"
@@ -66,6 +89,14 @@ export default function Plans({ currentPlan, plans, billingNotice }: Props) {
                                             ? 'Paket aktif'
                                             : 'Tersedia untuk penetapan operator'}
                                     </p>
+                                    {currentPlan === plan.id &&
+                                        assignedPlan !== currentPlan && (
+                                            <p className="text-muted-foreground mt-1 text-[11px]">
+                                                Berasal dari override operator
+                                                atau langganan, bukan penetapan
+                                                langsung.
+                                            </p>
+                                        )}
                                 </div>
                                 <ul className="space-y-2 text-sm">
                                     <li className="flex items-center gap-2">
@@ -79,7 +110,7 @@ export default function Plans({ currentPlan, plans, billingNotice }: Props) {
                                     <li className="flex items-center gap-2">
                                         <Check className="size-4 text-blue-600" />{' '}
                                         Kolaborasi{' '}
-                                        {plan.id === 'studio'
+                                        {plan.collaboration
                                             ? 'aktif'
                                             : 'tidak tersedia'}
                                     </li>

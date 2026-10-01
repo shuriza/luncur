@@ -74,12 +74,12 @@ class HealthCheckService
             $ran = (int) DB::table('migrations')->count();
 
             if ($ran < $pending) {
-                return $this->check('degraded', 'critical', "{$connection}: {$ran}/{$pending} migrasi dijalankan");
+                return $this->critical('degraded', "{$connection}: {$ran}/{$pending} migrasi dijalankan");
             }
 
-            return $this->check('ok', 'critical', $connection);
+            return $this->critical('ok', $connection);
         } catch (Throwable $exception) {
-            return $this->check('down', 'critical', $exception->getMessage());
+            return $this->critical('down', $exception->getMessage());
         }
     }
 
@@ -90,11 +90,11 @@ class HealthCheckService
             $root = Storage::disk('local')->path('');
 
             if (! is_dir($root)) {
-                return $this->check('down', 'critical', 'direktori penyimpanan tidak ada');
+                return $this->critical('down', 'direktori penyimpanan tidak ada');
             }
 
             if (! is_writable($root)) {
-                return $this->check('down', 'critical', 'direktori penyimpanan tidak dapat ditulis');
+                return $this->critical('down', 'direktori penyimpanan tidak dapat ditulis');
             }
 
             $free = @disk_free_space($root);
@@ -106,15 +106,15 @@ class HealthCheckService
                 // for one full account, which is the point at which an operator
                 // has to act.
                 if ($free < $limit * 2) {
-                    return $this->check('degraded', 'critical', "ruang bebas {$megabytes} MB");
+                    return $this->critical('degraded', "ruang bebas {$megabytes} MB");
                 }
 
-                return $this->check('ok', 'critical', "ruang bebas {$megabytes} MB");
+                return $this->critical('ok', "ruang bebas {$megabytes} MB");
             }
 
-            return $this->check('ok', 'critical', 'dapat ditulis');
+            return $this->critical('ok', 'dapat ditulis');
         } catch (Throwable $exception) {
-            return $this->check('down', 'critical', $exception->getMessage());
+            return $this->critical('down', $exception->getMessage());
         }
     }
 
@@ -122,12 +122,12 @@ class HealthCheckService
     private function queue(): array
     {
         if (! (bool) config('luncur.queue_deployments')) {
-            return $this->check('ok', 'advisory', 'nonaktif — unggahan diproses di request');
+            return $this->advisory('ok', 'nonaktif — unggahan diproses di request');
         }
 
         $driver = (string) config('queue.default');
         if ($driver === 'sync') {
-            return $this->check('degraded', 'advisory', 'antrean aktif tetapi driver masih sync');
+            return $this->advisory('degraded', 'antrean aktif tetapi driver masih sync');
         }
 
         $connection = config('queue.connections.'.$driver);
@@ -136,7 +136,7 @@ class HealthCheckService
             : null;
 
         if ($retryAfter !== null && $retryAfter <= ProcessDeploymentJob::TIMEOUT_SECONDS) {
-            return $this->check('degraded', 'advisory', "retry_after {$retryAfter}s ≤ timeout job");
+            return $this->advisory('degraded', "retry_after {$retryAfter}s ≤ timeout job");
         }
 
         try {
@@ -144,13 +144,13 @@ class HealthCheckService
             $processing = Deployment::query()->where('status', Deployment::STATUS_PROCESSING)->count();
 
             if ($waiting + $processing > 0) {
-                return $this->check('degraded', 'advisory', "{$waiting} menunggu, {$processing} diproses");
+                return $this->advisory('degraded', "{$waiting} menunggu, {$processing} diproses");
             }
         } catch (Throwable) {
-            return $this->check('degraded', 'advisory', 'tabel jobs tidak dapat dibaca');
+            return $this->advisory('degraded', 'tabel jobs tidak dapat dibaca');
         }
 
-        return $this->check('ok', 'advisory', $driver);
+        return $this->advisory('ok', $driver);
     }
 
     /** @return array{status: 'ok'|'degraded'|'down', severity: 'advisory', detail: string} */
@@ -159,10 +159,10 @@ class HealthCheckService
         $mailer = (string) config('mail.default');
 
         if ($mailer === 'log' || $mailer === 'array') {
-            return $this->check('degraded', 'advisory', "MAIL_MAILER={$mailer}");
+            return $this->advisory('degraded', "MAIL_MAILER={$mailer}");
         }
 
-        return $this->check('ok', 'advisory', $mailer);
+        return $this->advisory('ok', $mailer);
     }
 
     /**
@@ -186,11 +186,19 @@ class HealthCheckService
 
     /**
      * @param  'ok'|'degraded'|'down'  $status
-     * @param  'critical'|'advisory'  $severity
-     * @return array{status: 'ok'|'degraded'|'down', severity: 'critical'|'advisory', detail: string}
+     * @return array{status: 'ok'|'degraded'|'down', severity: 'critical', detail: string}
      */
-    private function check(string $status, string $severity, string $detail): array
+    private function critical(string $status, string $detail): array
     {
-        return ['status' => $status, 'severity' => $severity, 'detail' => $detail];
+        return ['status' => $status, 'severity' => 'critical', 'detail' => $detail];
+    }
+
+    /**
+     * @param  'ok'|'degraded'|'down'  $status
+     * @return array{status: 'ok'|'degraded'|'down', severity: 'advisory', detail: string}
+     */
+    private function advisory(string $status, string $detail): array
+    {
+        return ['status' => $status, 'severity' => 'advisory', 'detail' => $detail];
     }
 }

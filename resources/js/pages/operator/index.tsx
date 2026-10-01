@@ -18,6 +18,11 @@ type OperatorAccount = {
     name: string;
     email: string;
     plan: string;
+    effectivePlan: string;
+    paymentStatus: string | null;
+    override: string | null;
+    overrideReason: string | null;
+    overrideAt: string | null;
     projects: number;
 };
 
@@ -26,6 +31,7 @@ type PlanOption = {
     label: string;
     projects: number;
     storage_bytes: number;
+    collaboration: boolean;
 };
 
 type AuditEvent = {
@@ -162,6 +168,24 @@ export default function OperatorIndex({
         );
     }
 
+    function setOverride(
+        account: OperatorAccount,
+        plan: string,
+        reason: string,
+    ) {
+        router.patch(
+            `/operator/accounts/${account.id}/entitlement-override`,
+            { plan, reason },
+            { preserveScroll: true },
+        );
+    }
+
+    function clearOverride(account: OperatorAccount) {
+        router.delete(`/operator/accounts/${account.id}/entitlement-override`, {
+            preserveScroll: true,
+        });
+    }
+
     function suspend(project: OperatorProject) {
         const reason = (reasons[project.id] ?? '').trim();
         if (reason === '') return;
@@ -293,37 +317,101 @@ export default function OperatorIndex({
                     <h2 className="text-sm font-bold">Paket akun</h2>
                     <p className="text-muted-foreground text-xs">
                         Operator menetapkan tier yang menentukan batas proyek,
-                        penyimpanan, dan kolaborasi.
+                        penyimpanan, dan kolaborasi. Override entitlement
+                        mengalahkan penetapan langsung dan langganan, wajib
+                        beralasan, dan dapat dibatalkan.
                     </p>
                     <div className="space-y-2">
                         {accounts.map((account) => (
                             <div
                                 key={account.id}
-                                className="flex flex-wrap items-center gap-3 rounded-xl border p-3"
+                                className="space-y-2 rounded-xl border p-3"
                             >
-                                <div className="min-w-0 flex-1">
-                                    <p className="truncate text-xs font-bold">
-                                        {account.email}
-                                    </p>
-                                    <p className="text-muted-foreground text-[11px]">
-                                        {account.name} · {account.projects}{' '}
-                                        proyek
-                                    </p>
+                                <div className="flex flex-wrap items-center gap-3">
+                                    <div className="min-w-0 flex-1">
+                                        <p className="truncate text-xs font-bold">
+                                            {account.email}
+                                        </p>
+                                        <p className="text-muted-foreground text-[11px]">
+                                            {account.name} · {account.projects}{' '}
+                                            proyek
+                                        </p>
+                                        <p className="text-muted-foreground text-[11px]">
+                                            Paket efektif:{' '}
+                                            {account.effectivePlan}
+                                            {account.effectivePlan !==
+                                                account.plan &&
+                                                ` (penetapan: ${account.plan})`}
+                                            {account.paymentStatus &&
+                                                ` · pembayaran: ${account.paymentStatus}`}
+                                        </p>
+                                    </div>
+                                    <select
+                                        value={account.plan}
+                                        onChange={(event) =>
+                                            changePlan(
+                                                account,
+                                                event.target.value,
+                                            )
+                                        }
+                                        aria-label={`Paket ${account.email}`}
+                                        className="rounded-lg border px-2 py-1.5 text-xs"
+                                    >
+                                        {planOptions.map((plan) => (
+                                            <option
+                                                key={plan.id}
+                                                value={plan.id}
+                                            >
+                                                {plan.label}
+                                            </option>
+                                        ))}
+                                    </select>
                                 </div>
-                                <select
-                                    value={account.plan}
-                                    onChange={(event) =>
-                                        changePlan(account, event.target.value)
-                                    }
-                                    aria-label={`Paket ${account.email}`}
-                                    className="rounded-lg border px-2 py-1.5 text-xs"
-                                >
-                                    {planOptions.map((plan) => (
-                                        <option key={plan.id} value={plan.id}>
-                                            {plan.label}
-                                        </option>
-                                    ))}
-                                </select>
+                                {account.override !== null && (
+                                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                                        <AlertTriangle className="size-3" />
+                                        Override: {account.override}
+                                        {account.overrideReason
+                                            ? ` — ${account.overrideReason}`
+                                            : ''}
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                clearOverride(account)
+                                            }
+                                            className="ml-auto rounded-lg border px-2 py-0.5 font-semibold"
+                                        >
+                                            Batalkan override
+                                        </button>
+                                    </div>
+                                )}
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <select
+                                        defaultValue=""
+                                        onChange={(event) => {
+                                            if (event.target.value !== '') {
+                                                setOverride(
+                                                    account,
+                                                    event.target.value,
+                                                    'Override operator',
+                                                );
+                                                event.target.value = '';
+                                            }
+                                        }}
+                                        aria-label={`Override entitlement ${account.email}`}
+                                        className="rounded-lg border px-2 py-1 text-[11px]"
+                                    >
+                                        <option value="">Set override…</option>
+                                        {planOptions.map((plan) => (
+                                            <option
+                                                key={plan.id}
+                                                value={plan.id}
+                                            >
+                                                {plan.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
                             </div>
                         ))}
                     </div>

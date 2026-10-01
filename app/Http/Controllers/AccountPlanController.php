@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Services\AccountPlanService;
+use App\Services\EntitlementResolver;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -18,12 +19,18 @@ class AccountPlanController extends Controller
         $plans = collect((array) config('luncur.plans', []))->map(fn (array $plan, string $key): array => [
             'id' => $key,
             ...$plan,
+            'collaboration' => (bool) ($plan['collaboration'] ?? false),
             'managedBilling' => false,
             'changeableByCustomer' => false,
         ])->values();
 
+        $user = $request->user();
+        $resolver = app(EntitlementResolver::class);
+
         return Inertia::render('settings/plans', [
-            'currentPlan' => $request->user()->plan,
+            'currentPlan' => $resolver->effectivePlanKey($user),
+            'assignedPlan' => $resolver->assignedPlanKey($user),
+            'paymentStatus' => $resolver->paymentStatus($user),
             'plans' => $plans,
             'paymentProvider' => null,
             'billingNotice' => 'Peningkatan atau pembatalan paket belum tersedia: instalasi ini belum dikonfigurasi dengan penyedia pembayaran.',
@@ -43,5 +50,37 @@ class AccountPlanController extends Controller
             : 'Paket akun '.$user->email.' tidak berubah.';
 
         return back()->with('success', $message);
+    }
+
+    public function setOverride(Request $request, User $user, AccountPlanService $plans): RedirectResponse
+    {
+        Gate::authorize('operate');
+        $validated = $request->validate([
+            'plan' => ['required', 'string', Rule::in(array_keys((array) config('luncur.plans', [])))],
+            'reason' => ['required', 'string', 'max:255'],
+        ]);
+
+        $changed = $plans->setOverride($request->user(), $user, $validated['plan'], $validated['reason']);
+
+        return back()->with(
+            'success',
+            $changed
+                ? 'Override entitlement diterapkan pada akun '.$user->email.'.'
+                : 'Override entitlement akun '.$user->email.' tidak berubah.',
+        );
+    }
+
+    public function clearOverride(Request $request, User $user, AccountPlanService $plans): RedirectResponse
+    {
+        Gate::authorize('operate');
+
+        $cleared = $plans->clearOverride($request->user(), $user);
+
+        return back()->with(
+            'success',
+            $cleared
+                ? 'Override entitlement akun '.$user->email.' dibatalkan.'
+                : 'Akun '.$user->email.' tidak memiliki override.',
+        );
     }
 }

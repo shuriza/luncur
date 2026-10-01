@@ -322,7 +322,10 @@ Membuat deployment dapat dioperasikan dan dipulihkan oleh operator lain.
 
 ## Batch 8 — Billing dan entitlement
 
-**Status:** hanya setelah model paket stabil di Batch 1–3.
+**Status:** selesai (entitlement efektif lewat `EntitlementResolver`; tabel
+`subscriptions`/`subscription_events` provider-neutral dengan webhook idempoten;
+kebijakan grace/past_due/canceled; override operator tercatat dan dapat
+dibatalkan; test `EntitlementTest`).
 
 ### Tujuan
 

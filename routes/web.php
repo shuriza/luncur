@@ -56,6 +56,15 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::patch('operator/accounts/{user}/plan', [AccountPlanController::class, 'change'])
         ->middleware('throttle:10,1')
         ->name('operator.accounts.plan');
+    // An override outranks both the assigned plan and any subscription, so it
+    // is a separate, recorded action with a required reason, and it can be
+    // cleared to restore exactly the previous state.
+    Route::patch('operator/accounts/{user}/entitlement-override', [AccountPlanController::class, 'setOverride'])
+        ->middleware('throttle:10,1')
+        ->name('operator.accounts.override');
+    Route::delete('operator/accounts/{user}/entitlement-override', [AccountPlanController::class, 'clearOverride'])
+        ->middleware('throttle:10,1')
+        ->name('operator.accounts.override.clear');
 
     // Importing a backup creates a project, so it carries the same limiter as
     // project creation; otherwise the ceiling is trivially bypassed by
