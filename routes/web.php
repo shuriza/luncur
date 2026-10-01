@@ -38,6 +38,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('operator/projects/{project}/resume', [OperatorController::class, 'resume'])
         ->name('operator.resume');
     Route::delete('operator/projects/{project}', [OperatorController::class, 'purgeProject'])
+        ->withTrashed()
         ->name('operator.purge');
     // The platform-wide maintenance pass is an operator action: it deletes
     // artefacts that belong to every tenant, not just the caller's.
