@@ -19,7 +19,6 @@ type Props = {
 export default function CiPanel({ apiBaseUrl, projects }: Props) {
     const [projectId, setProjectId] = useState(projects[0]?.id ?? '');
     const [copied, setCopied] = useState<string | null>(null);
-
     const project = projectId === '' ? '{project_id}' : projectId;
 
     const deploySnippet = `curl --fail-with-body \\
@@ -27,6 +26,10 @@ export default function CiPanel({ apiBaseUrl, projects }: Props) {
   -H "Authorization: Bearer $LUNCUR_TOKEN" \\
   -F "upload=@site.zip" \\
   -F "idempotency_key=$GITHUB_RUN_ID"`;
+
+    const statusSnippet = `curl --fail-with-body \\
+  -H "Authorization: Bearer $LUNCUR_TOKEN" \\
+  "${apiBaseUrl}/projects/${project}/deployments/<deployment_id>"`;
 
     const publishSnippet = `curl --fail-with-body \\
   -X POST "${apiBaseUrl}/projects/${project}/publish" \\
@@ -115,6 +118,14 @@ export default function CiPanel({ apiBaseUrl, projects }: Props) {
                             <span className="font-mono">deploy</span>)
                         </p>
                         {block('deploy', deploySnippet)}
+                    </div>
+
+                    <div className="space-y-2">
+                        <p className="text-xs font-semibold">
+                            Periksa status revisi (scope{' '}
+                            <span className="font-mono">deploy</span>)
+                        </p>
+                        {block('status', statusSnippet)}
                     </div>
 
                     <div className="space-y-2">
