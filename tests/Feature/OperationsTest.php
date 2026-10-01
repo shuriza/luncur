@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\ActivityEvent;
 use App\Jobs\ProcessDeploymentJob;
 use App\Models\ApiToken;
 use App\Models\Deployment;
@@ -1589,6 +1590,31 @@ class OperationsTest extends TestCase
 
         $this->assertSame('starter', $owner->fresh()->plan);
         $this->assertDatabaseMissing('activity_events', ['action' => 'account_plan_changed']);
+    }
+
+    public function test_operator_audit_filters_by_action_and_redacts_sensitive_details(): void
+    {
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+        ActivityEvent::create([
+            'project_id' => null,
+            'actor_id' => $operator->id,
+            'action' => 'api_token_created',
+            'details' => ['name' => 'CI', 'token' => 'lnc_secret'],
+        ]);
+        ActivityEvent::create([
+            'project_id' => null,
+            'actor_id' => $operator->id,
+            'action' => 'account_plan_changed',
+            'details' => ['from' => 'starter', 'to' => 'studio'],
+        ]);
+
+        $this->actingAs($operator)
+            ->get(route('operator.index', ['audit_action' => 'api_token_created']))
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->where('audit.total', 1)
+                ->where('audit.data.0.action', 'api_token_created')
+                ->where('audit.data.0.details.token', '[REDACTED]'));
     }
     /**
      * Scoping the owner's view must not scope the operator panel: seeing every

@@ -37,11 +37,21 @@ type AuditEvent = {
     createdAt: string | null;
 };
 
+type AuditPage = {
+    data: AuditEvent[];
+    current_page: number;
+    last_page: number;
+    prev_page_url: string | null;
+    next_page_url: string | null;
+};
+
 type Props = {
     projects: OperatorProject[];
     accounts: OperatorAccount[];
     planOptions: PlanOption[];
-    audit: AuditEvent[];
+    audit: AuditPage;
+    auditFilters: { action: string; project: string };
+    auditActions: string[];
     storage: {
         orphan_directories: string[];
         orphan_project_directories: string[];
@@ -62,7 +72,6 @@ type Props = {
         deployments: number;
     };
 };
-
 function formatBytes(bytes: number | null): string {
     if (bytes === null) return 'Tidak diketahui';
     if (bytes < 1024 * 1024 * 1024)
@@ -75,6 +84,8 @@ export default function OperatorIndex({
     accounts,
     planOptions,
     audit,
+    auditFilters,
+    auditActions,
     storage,
     freeSpace,
     queuedJobs,
@@ -84,6 +95,8 @@ export default function OperatorIndex({
     const { flash } = usePage().props;
     const [reasons, setReasons] = useState<Record<string, string>>({});
     const [pruning, setPruning] = useState(false);
+    const [auditAction, setAuditAction] = useState(auditFilters.action);
+    const [auditProject, setAuditProject] = useState(auditFilters.project);
 
     const issues =
         storage.orphan_directories.length +
@@ -157,6 +170,18 @@ export default function OperatorIndex({
             `/operator/projects/${project.id}/suspend`,
             { reason },
             { preserveScroll: true },
+        );
+    }
+
+    function applyAuditFilter(event: React.FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        router.get(
+            '/operator',
+            {
+                audit_action: auditAction,
+                audit_project: auditProject,
+            },
+            { preserveScroll: true, preserveState: true, replace: true },
         );
     }
 
@@ -310,8 +335,47 @@ export default function OperatorIndex({
                         Aktivitas terbaru lintas akun dan proyek. Detail tidak
                         mengandung isi file privat.
                     </p>
+                    <form
+                        className="flex flex-wrap items-end gap-2"
+                        onSubmit={applyAuditFilter}
+                    >
+                        <label className="space-y-1 text-[11px] font-semibold">
+                            <span>Action</span>
+                            <select
+                                value={auditAction}
+                                onChange={(event) =>
+                                    setAuditAction(event.target.value)
+                                }
+                                className="block rounded-lg border px-2 py-1.5 text-xs"
+                            >
+                                <option value="">Semua action</option>
+                                {auditActions.map((action) => (
+                                    <option key={action} value={action}>
+                                        {action}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                        <label className="space-y-1 text-[11px] font-semibold">
+                            <span>Project ID</span>
+                            <input
+                                value={auditProject}
+                                onChange={(event) =>
+                                    setAuditProject(event.target.value)
+                                }
+                                placeholder="ULID project"
+                                className="block w-56 rounded-lg border px-2 py-1.5 text-xs"
+                            />
+                        </label>
+                        <button
+                            type="submit"
+                            className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white"
+                        >
+                            Filter
+                        </button>
+                    </form>
                     <ul className="divide-y rounded-xl border">
-                        {audit.map((event) => (
+                        {audit.data.map((event) => (
                             <li key={event.id} className="px-3 py-2.5 text-xs">
                                 <div className="flex flex-wrap items-center gap-2">
                                     <span className="font-semibold">
@@ -341,6 +405,29 @@ export default function OperatorIndex({
                             </li>
                         ))}
                     </ul>
+                    {audit.last_page > 1 && (
+                        <div className="flex items-center gap-2 text-xs">
+                            {audit.prev_page_url ? (
+                                <a
+                                    className="rounded border px-2 py-1 font-semibold"
+                                    href={audit.prev_page_url}
+                                >
+                                    Sebelumnya
+                                </a>
+                            ) : null}
+                            <span className="text-muted-foreground">
+                                {audit.current_page} / {audit.last_page}
+                            </span>
+                            {audit.next_page_url ? (
+                                <a
+                                    className="rounded border px-2 py-1 font-semibold"
+                                    href={audit.next_page_url}
+                                >
+                                    Berikutnya
+                                </a>
+                            ) : null}
+                        </div>
+                    )}
                 </section>
 
                 <section className="space-y-3">
