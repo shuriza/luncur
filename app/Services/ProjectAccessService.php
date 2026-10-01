@@ -8,6 +8,7 @@ use App\Models\CustomDomain;
 use App\Models\PreviewShare;
 use App\Models\Project;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -66,13 +67,9 @@ class ProjectAccessService
     /**
      * Resolve a share token.
      *
-     * `$countAsVisit` exists because one page view is several requests: the
-     * document plus its assets. Counting each of them would report a single
-     * visit as half a dozen, which is worse than reporting nothing.
-     *
      * @return array{share: PreviewShare, project: Project}|null
      */
-    public function resolveShare(string $token, bool $countAsVisit = false): ?array
+    public function resolveShare(string $token): ?array
     {
         $share = PreviewShare::query()
             ->where('token_hash', hash('sha256', $token))
@@ -82,19 +79,32 @@ class ProjectAccessService
             return null;
         }
 
+        // A share may pin an unpublished draft, so it does not require a
+        // release. It does follow the project's own availability: suspending or
+        // trashing a project withdrew its content from the public slug, and a
+        // share link is a public URL too.
         $project = Project::withTrashed()->find($share->project_id);
-        if (! $project instanceof Project || $project->trashed()) {
+        if (! $project instanceof Project || $project->trashed() || $project->isSuspended()) {
             return null;
         }
 
-        if ($countAsVisit) {
-            $share->forceFill([
-                'access_count' => $share->access_count + 1,
-                'last_accessed_at' => now(),
-            ])->save();
-        }
-
         return ['share' => $share, 'project' => $project];
+    }
+
+    /**
+     * Record one visit to a share.
+     *
+     * Counting is a separate step because only the caller knows whether a
+     * document was actually served: counting here charged a visit for a 404.
+     * The increment is one UPDATE, so two views arriving together cannot both
+     * read the same count and write the same value back.
+     */
+    public function countVisit(PreviewShare $share): void
+    {
+        PreviewShare::query()->whereKey($share->id)->update([
+            'access_count' => DB::raw('access_count + 1'),
+            'last_accessed_at' => now(),
+        ]);
     }
 
     public function addDomain(Project $project, User $actor, string $host): CustomDomain
@@ -130,6 +140,8 @@ class ProjectAccessService
         if ($domain === null) {
             throw ValidationException::withMessages(['domain' => 'Domain tidak ditemukan.']);
         }
+
+        abort_if($domain->isServed(), 409, 'Domain ini sudah diverifikasi.');
 
         $expected = 'luncur-verify='.$domain->verification_token;
         if (! in_array($expected, $observedRecords, true)) {
@@ -170,6 +182,10 @@ class ProjectAccessService
     public function resolveHost(string $host): ?Project
     {
         $normalized = strtolower(rtrim($host, '.'));
+        if (! $this->isCanonicalHostname($normalized)) {
+            return null;
+        }
+
         $domain = CustomDomain::query()->where('host', $normalized)->first();
 
         if (! $domain instanceof CustomDomain) {
@@ -180,13 +196,37 @@ class ProjectAccessService
 
         // An unverified host must not serve anything: otherwise claiming any
         // hostname would be enough to publish there, and the DNS proof the
-        // whole flow exists to obtain would be decorative. A verified domain is
-        // served; `active` additionally means a certificate has been issued.
+        // whole flow exists to obtain would be decorative. Only a domain whose
+        // TXT record was observed is served.
         if (! $domain->isServed()) {
             return null;
         }
 
         return $project instanceof Project && $project->isPubliclyServable() ? $project : null;
+    }
+
+    public function verifiedDomainForProject(Project $project): ?CustomDomain
+    {
+        return $project->customDomains()
+            ->where('status', CustomDomain::STATUS_VERIFIED)
+            ->orderBy('verified_at')
+            ->first();
+    }
+
+    private function isCanonicalHostname(string $host): bool
+    {
+        if ($host === '' || str_ends_with($host, '.') || strlen($host) > 253 || filter_var($host, FILTER_VALIDATE_IP)) {
+            return false;
+        }
+
+        foreach (explode('.', $host) as $label) {
+            if ($label === '' || strlen($label) > 63
+                || preg_match('/^(?!-)[a-z0-9-]+(?<!-)$/D', $label) !== 1) {
+                return false;
+            }
+        }
+
+        return str_contains($host, '.');
     }
 
     /**
@@ -253,7 +293,7 @@ class ProjectAccessService
         $normalized = preg_replace('#^https?://#', '', $normalized) ?? $normalized;
         $normalized = rtrim(explode('/', $normalized)[0], '.');
 
-        if (preg_match('/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/', $normalized) !== 1) {
+        if (! $this->isCanonicalHostname($normalized)) {
             throw ValidationException::withMessages(['host' => 'Format domain tidak valid.']);
         }
 

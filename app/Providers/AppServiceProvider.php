@@ -2,11 +2,13 @@
 
 namespace App\Providers;
 
+use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
@@ -28,6 +30,7 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->configureDefaults();
         $this->configureRateLimiting();
+        $this->configureAuthorization();
     }
 
     /**
@@ -47,6 +50,26 @@ class AppServiceProvider extends ServiceProvider
 
         RateLimiter::for('domain-verification', fn (Request $request): Limit => Limit::perMinute(5)
             ->by($request->user()?->id !== null ? 'user:'.$request->user()->id : 'ip:'.$request->ip()));
+
+        // Every file mutation copies the working directory and hashes every
+        // file, exactly like an upload does, so it carries the same ceiling.
+        RateLimiter::for('file-mutations', fn (Request $request): Limit => Limit::perMinute(10)
+            ->by($request->user()?->id !== null ? 'user:'.$request->user()->id : 'ip:'.$request->ip()));
+    }
+
+    /**
+     * Platform operators are an explicit allowlist of account emails.
+     *
+     * The comparison is case-insensitive: addresses are stored the way the user
+     * typed them, so an allowlist entry in a different case must still match.
+     */
+    protected function configureAuthorization(): void
+    {
+        Gate::define('operate', fn (User $user): bool => in_array(
+            mb_strtolower($user->email),
+            array_map('mb_strtolower', config('luncur.operator_emails', [])),
+            true,
+        ));
     }
 
     /**

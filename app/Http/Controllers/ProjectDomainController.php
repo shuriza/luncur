@@ -19,7 +19,7 @@ class ProjectDomainController extends Controller
 
     public function store(Request $request, Project $project): RedirectResponse
     {
-        Gate::authorize('update', $project);
+        Gate::authorize('manageSettings', $project);
 
         $validated = $request->validate([
             'host' => ['required', 'string', 'max:253'],
@@ -39,7 +39,7 @@ class ProjectDomainController extends Controller
      */
     public function verify(Request $request, Project $project, CustomDomain $domain): RedirectResponse
     {
-        Gate::authorize('update', $project);
+        Gate::authorize('manageSettings', $project);
         abort_unless($domain->project_id === $project->id, 404);
 
         $observed = $this->dns->txtRecords($domain->verificationRecord()['name']);
@@ -50,12 +50,12 @@ class ProjectDomainController extends Controller
 
         $this->access->verifyDomain($project, $request->user(), $domain->id, $observed);
 
-        return back()->with('success', 'Domain terverifikasi. Penerbitan sertifikat dijalankan oleh infrastruktur produksi.');
+        return back()->with('success', 'Domain terverifikasi dan dapat melayani situs setelah rilis publik tersedia. Arahkan CNAME ke target hosting Anda dan aktifkan TLS di reverse proxy.');
     }
 
     public function destroy(Request $request, Project $project, CustomDomain $domain): RedirectResponse
     {
-        Gate::authorize('update', $project);
+        Gate::authorize('manageSettings', $project);
         abort_unless($domain->project_id === $project->id, 404);
 
         $this->access->removeDomain($project, $request->user(), $domain->id);
