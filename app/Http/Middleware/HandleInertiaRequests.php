@@ -48,6 +48,7 @@ class HandleInertiaRequests extends Middleware
                 // shown, so the action looks like it silently did nothing.
                 'error' => fn () => $request->session()->get('error'),
                 'shareUrl' => fn () => $request->session()->get('shareUrl'),
+
             ],
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
         ];

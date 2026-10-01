@@ -6,6 +6,7 @@ use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\Release;
 use App\Services\ProjectAccessService;
+use App\Services\ProjectTrafficService;
 use App\Services\SiteResponseService;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\RedirectResponse;
@@ -20,19 +21,62 @@ class SiteController extends Controller
     public function __construct(
         private SiteResponseService $sites,
         private ProjectAccessService $access,
+        private ProjectTrafficService $traffic,
     ) {}
 
     public function public(Request $request, string $project, ?string $path = null): Response|BinaryFileResponse
     {
         $custom = $this->access->resolveHost($request->getHost());
         if ($custom instanceof Project) {
-            return $this->servePublished($custom, $path);
+            $model = $custom;
+        } else {
+            $model = $this->sites->resolveBySlug($project);
         }
 
-        $model = $this->sites->resolveBySlug($project);
         abort_unless($model instanceof Project && $model->isPubliclyServable(), 404);
 
-        return $this->servePublished($model, $path);
+        $response = $this->servePublished($model, $path);
+        if ($request->isMethod('GET')
+            && $response->getStatusCode() === 200
+            && str_starts_with((string) $response->headers->get('Content-Type'), 'text/html')
+            && $this->sites->isDocumentRequest($path)) {
+            $normalizedPath = trim(str_replace('\\', '/', rawurldecode($path ?? '')), '/');
+            $this->traffic->recordPublicDocument($model, $normalizedPath);
+        }
+
+        if ($custom instanceof Project) {
+            $canonicalPath = trim(str_replace('\\', '/', rawurldecode($path ?? '')), '/');
+            $response->headers->set(
+                'Link',
+                '<'.rtrim(config('app.url'), '/').'/s/'.$model->slug.($canonicalPath === '' ? '/' : '/'.$canonicalPath).'>; rel="canonical"',
+            );
+            $response->headers->set('X-Luncur-Domain', $request->getHost());
+
+            return $response;
+        }
+
+        return $response;
+    }
+
+    /** Serve a verified custom host. The host router calls this before path routing. */
+    public function serveCustomDomain(Request $request, Project $project, ?string $path = null): Response|BinaryFileResponse
+    {
+        $response = $this->servePublished($project, $path);
+        if ($request->isMethod('GET')
+            && $response->getStatusCode() === 200
+            && str_starts_with((string) $response->headers->get('Content-Type'), 'text/html')
+            && $this->sites->isDocumentRequest($path)) {
+            $normalizedPath = trim(str_replace('\\', '/', rawurldecode($path ?? '')), '/');
+            $this->traffic->recordPublicDocument($project, $normalizedPath);
+        }
+
+        $response->headers->set(
+            'Link',
+            '<'.rtrim(config('app.url'), '/').'/s/'.$project->slug.($path === null ? '/' : '/'.ltrim($path, '/')).'>; rel="canonical"',
+        );
+        $response->headers->set('X-Luncur-Domain', strtolower($request->getHost()));
+
+        return $response;
     }
 
     /**
@@ -40,23 +84,30 @@ class SiteController extends Controller
      */
     public function share(string $token, ?string $path = null): Response|BinaryFileResponse
     {
-        // Only a request for the page itself is a visit; the assets it pulls in
-        // are part of the same view.
-        $isDocument = $this->sites->isDocumentRequest($path);
-
-        $resolved = $this->access->resolveShare($token, $isDocument);
+        $resolved = $this->access->resolveShare($token);
         abort_unless($resolved !== null, 404);
 
         $project = $resolved['project'];
-        $deployment = $resolved['share']->deployment;
+        $share = $resolved['share'];
+        $deployment = $share->deployment;
 
-        return $this->sites->response(
+        $response = $this->sites->response(
             project: $project,
             deployment: $deployment,
             requestedPath: $path,
-            configuration: $project->servingConfiguration(),
+            configuration: $this->configurationFor($project, $deployment),
             assetPrefix: '/sh/'.$token.'/',
         );
+
+        // One page view is the document plus the assets it pulls in, so a visit
+        // is counted once, for a document, and only after the response is known
+        // to have been served: counting a request for a missing page reported a
+        // visit for a 404.
+        if ($response->getStatusCode() === 200 && $this->sites->isDocumentRequest($path)) {
+            $this->access->countVisit($share);
+        }
+
+        return $response;
     }
 
     /**
@@ -81,8 +132,8 @@ class SiteController extends Controller
             project: $project,
             deployment: $deployment,
             requestedPath: $path,
-            configuration: $project->servingConfiguration(),
-            assetPrefix: '/v/'.rawurlencode($project->id).'/'.$deployment->id.'/',
+            configuration: $this->configurationFor($project, $deployment),
+            assetPrefix: $this->assetPrefix($project, $deployment->id),
         );
     }
 
@@ -98,8 +149,10 @@ class SiteController extends Controller
             configuration: [
                 'routing' => $release->routing(),
                 'not_found' => $release->notFoundDocument(),
+                'redirects' => $release->configuration['redirects'] ?? [],
             ],
             assetPrefix: $this->assetPrefix($project, $release->deployment_id),
+            redirectPrefix: '/s/'.rawurlencode($project->slug).'/',
         );
     }
 
@@ -116,6 +169,41 @@ class SiteController extends Controller
         $origin = (string) config('luncur.content_origin', '');
 
         return $origin !== '' ? rtrim($origin, '/').$path : $path;
+    }
+
+    /**
+     * Serving configuration that belongs to one pinned deployment.
+     *
+     * A share, a versioned asset URL and a preview capability are all pinned to
+     * a single immutable revision, so the rules they are served under must come
+     * from the release that published that revision. Reading the project's
+     * current configuration instead made an old static revision start serving
+     * the SPA shell after the project was reconfigured, and made a `not_found`
+     * document the pinned revision does not contain turn every missing path
+     * into a bare 404.
+     *
+     * A deployment that was never released has no captured configuration, so it
+     * falls back to the project's current one.
+     *
+     * @return array{routing: string, not_found: string|null, redirects: list<array{from: string, to: string, status: int}>}
+     */
+    private function configurationFor(Project $project, Deployment $deployment): array
+    {
+        $release = $project->releases()
+            ->where('deployment_id', $deployment->id)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->first();
+
+        if ($release instanceof Release) {
+            return [
+                'routing' => $release->routing(),
+                'not_found' => $release->notFoundDocument(),
+                'redirects' => $release->configuration['redirects'] ?? [],
+            ];
+        }
+
+        return $project->servingConfiguration();
     }
 
     /**
@@ -144,18 +232,16 @@ class SiteController extends Controller
     {
         $payload = $this->payload($token);
         $project = Project::withTrashed()->find($payload['project']);
-        abort_unless($project instanceof Project, 404);
+        abort_unless($project instanceof Project && ! $project->trashed() && ! $project->isSuspended(), 404);
 
         $deployment = $project->deployments()->find($payload['deployment']);
         abort_unless($deployment instanceof Deployment, 404);
-
-        $configuration = $project->servingConfiguration();
 
         return $this->sites->response(
             project: $project,
             deployment: $deployment,
             requestedPath: $path,
-            configuration: $configuration,
+            configuration: $this->configurationFor($project, $deployment),
             assetPrefix: '/p/'.$token.'/',
         );
     }

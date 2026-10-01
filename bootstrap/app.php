@@ -4,11 +4,13 @@ use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\EnsureVerifiedWhenRequired;
 use App\Http\Middleware\HandleAppearance;
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Http\Middleware\ServeVerifiedCustomDomain;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Middleware\AddLinkHeadersForPreloadedAssets;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -24,11 +26,27 @@ return Application::configure(basePath: dirname(__DIR__))
             // cannot be delivered; see the middleware for the reasoning.
             'verified' => EnsureVerifiedWhenRequired::class,
         ]);
+
+        /*
+         * The API limiter must count the authenticated token, not the address.
+         *
+         * `throttle` keys its bucket on the resolved user and falls back to the
+         * caller's IP, so a limiter that runs before `api.token` lets anonymous
+         * traffic on a pipeline's address spend the pipeline's quota. Route
+         * middleware is re-ordered by this priority list, which is why the
+         * ordering has to be declared here rather than in the route file.
+         */
+        $middleware->prependToPriorityList(
+            before: ThrottleRequests::class,
+            prepend: AuthenticateApiToken::class,
+        );
+
         $middleware->encryptCookies(except: ['appearance', 'sidebar_state']);
         $middleware->trimStrings(except: [
             fn (Request $request) => $request->is('projects/*/files', 'projects/*/files/*'),
         ]);
 
+        $middleware->prepend(ServeVerifiedCustomDomain::class);
         $middleware->web(append: [
             HandleAppearance::class,
             HandleInertiaRequests::class,
