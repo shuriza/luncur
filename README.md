@@ -19,11 +19,12 @@ perlu menyiapkan VPS, Nginx, basis data, dan sertifikat sendiri.
 - [Menjalankan secara lokal](#menjalankan-secara-lokal)
 - [Alur kerja](#alur-kerja)
 - [Kontrak URL publik](#kontrak-url-publik)
+- [Kolaborasi dan paket](#kolaborasi-dan-paket)
 - [API untuk pipeline CI](#api-untuk-pipeline-ci)
 - [Batas dan keamanan](#batas-dan-keamanan)
 - [Perintah artisan](#perintah-artisan)
 - [Konfigurasi](#konfigurasi)
-- [Tata letak penyimpanan](#tata-letak-penyimpanan)
+- [Penyimpanan dan cadangan](#penyimpanan-dan-cadangan)
 - [Pengujian dan pemeriksaan](#pengujian-dan-pemeriksaan)
 - [Kesiapan produksi](#kesiapan-produksi)
 - [Struktur proyek](#struktur-proyek)
@@ -115,9 +116,29 @@ php artisan serve
    rilis. Nonaktifkan dari publik kapan saja tanpa menghapus apa pun.
 5. **Bagikan atau sambungkan domain.** Buat tautan pratinjau yang terikat pada
    satu revisi, atau tambahkan domain sendiri.
+6. **Pantau dan kolaborasi.** Owner melihat analytics publik 7/30/90 hari dan
+   CSV agregat; paket Studio mendukung undangan tim dengan peran terpisah.
 
 Revisi lama dapat dibandingkan dengan rilis aktif dan dipulihkan seluruhnya
 atau hanya file yang Anda centang.
+
+Revisi mana pun juga dapat diunduh sebagai **cadangan portabel** (`.zip` berisi
+manifest dan konfigurasi penyajian), lalu diimpor kembali dari dasbor sebagai
+draft baru. Lihat [Penyimpanan dan cadangan](#penyimpanan-dan-cadangan).
+
+Di tab **Statistik** proyek, pemilik melihat total kunjungan halaman, tren harian,
+dan halaman teratas selama 30 hari UTC terakhir. Rentangnya dapat diubah menjadi
+7 atau 90 hari, dan CSV agregat dapat diunduh. Hitungan hanya mencakup respons
+GET `200` untuk dokumen HTML di URL publik; aset, 404, redirect, preview,
+tautan berbagi, dan URL revisi tidak dihitung. Luncur menyimpan agregat harian
+per path tanpa alamat IP, cookie, referrer, query string, atau fingerprint.
+Hitungannya adalah tampilan halaman, bukan pengunjung unik; satu pengunjung
+dapat dihitung beberapa kali.
+
+Paket akun membatasi proyek dan penyimpanan: `starter` 5 proyek/1 GB, `studio`
+25 proyek/5 GB, dan `legacy` untuk akun yang sudah ada (10 GB). Kolaborasi
+tersedia pada Studio. Operator menetapkan paket; penyedia pembayaran belum
+dikonfigurasi, jadi tidak ada pembelian atau perpanjangan otomatis.
 
 ---
 
@@ -133,6 +154,40 @@ atau hanya file yang Anda centang.
 
 Saat `LUNCUR_CONTENT_URL` diisi, `public_url` dan awalan aset memakai origin
 tersebut, dan CSP mengizinkan aplikasi membingkai konten dari origin terpisah.
+
+---
+
+## Redirect URL
+
+Di **Proyek → Pengaturan → Redirect URL**, tambahkan maksimal 50 aturan dengan
+path asal, tujuan, dan status **301** (permanen) atau **302** (sementara).
+**Simpan pengaturan rilis** langsung menerbitkan konfigurasi baru untuk deployment
+yang sedang publik; file dan rilis sebelumnya tidak diubah. Proyek harus sudah
+dipublikasikan sebelum pengaturan ini dapat disimpan.
+
+- Path harus internal, misalnya `/lama` → `/baru`. Pencocokan persis dan peka
+  huruf besar/kecil; garis miring terakhir diabaikan. Tidak ada wildcard.
+- Redirect didahulukan sebelum file, fallback SPA, dan halaman 404. Query
+  pengunjung diteruskan tanpa diurutkan ulang, termasuk parameter berulang.
+- URL eksternal, `//host`, query/fragmen di aturan, encoding persen, segmen
+  `.`/`..`, sumber ganda, dan loop ditolak. Tujuan tidak harus berupa file:
+  path virtual SPA juga dapat digunakan.
+- Tujuan tetap berada dalam namespace situs, revisi, atau tautan preview yang
+  sedang diakses. Redirect memakai `no-store` agar penghapusan aturan maupun
+  pencabutan akses tidak tertahan cache browser.
+- Aturan diwariskan saat publikasi berikutnya dan setelah nonaktif/publikasi
+  ulang; ikut dibawa oleh cadangan portabel. Kosongkan daftar untuk menghapusnya.
+
+Saat publish melalui API, sertakan `configuration.redirects` bila ingin mengubah
+aturan. Menghilangkan field ini mempertahankan aturan aktif; `[]` menghapusnya:
+
+```json
+{
+    "configuration": {
+        "redirects": [{ "from": "/lama", "to": "/baru", "status": 301 }]
+    }
+}
+```
 
 ---
 
@@ -178,14 +233,14 @@ sama dengan arsip yang **berbeda** ditolak sebagai benturan, bukan diputar ulang
 
 **Batas unggahan**
 
-| Batas                                 | Nilai               |
-| ------------------------------------- | ------------------- |
-| Ukuran file unggahan                  | 15 MB               |
-| Ukuran setelah diekstrak              | 50 MB               |
-| Jumlah file per revisi                | 2.000               |
-| Ukuran satu file yang dapat disunting | 2 MB                |
-| Total aset sekali unggah              | 15 MB               |
-| Kuota penyimpanan per akun            | 1 GB (dapat diubah) |
+| Batas                                   | Nilai     |
+| --------------------------------------- | --------- |
+| Ukuran file unggahan                    | 15 MB     |
+| Ukuran setelah diekstrak                | 50 MB     |
+| Jumlah file per revisi                  | 2.000     |
+| Ukuran satu file yang dapat disunting   | 2 MB      |
+| Total aset sekali unggah                | 15 MB     |
+| Kuota penyimpanan Starter/Studio/Legacy | 1/5/10 GB |
 
 Kuota ditegakkan pada **setiap** jalur yang menghasilkan revisi — unggahan,
 editor, tambah/ubah nama/hapus file, unggah aset, dan pemulihan snapshot — di
@@ -204,25 +259,37 @@ bergantung pada `allow-same-origin`, itu bukan konfigurasi yang didukung.
 
 **Pembatasan laju**
 
-| Aksi              | Batas             |
-| ----------------- | ----------------- |
-| Unggah revisi     | 10 / menit / akun |
-| Membuat proyek    | 30 / jam / akun   |
-| Verifikasi domain | 5 / menit / akun  |
-| API               | 60 / menit / akun |
+| Aksi                                                           | Batas             |
+| -------------------------------------------------------------- | ----------------- |
+| Unggah revisi                                                  | 10 / menit / akun |
+| Membuat proyek (termasuk impor cadangan)                       | 30 / jam / akun   |
+| Ubah isi file (tambah, sunting, ubah nama, hapus, batch, aset) | 10 / menit / akun |
+| Verifikasi domain                                              | 5 / menit / akun  |
+| API                                                            | 60 / menit / akun |
+
+Setiap perubahan file menyalin direktori kerja dan menghitung hash ulang seluruh
+isinya, sama seperti satu unggahan — karena itu batasnya sama.
 
 **Verifikasi domain dilakukan oleh server.** Server membaca catatan TXT dari DNS
 sendiri. Nilai yang Anda ketik di formulir tidak membuktikan apa pun — Anda bisa
 membacanya dari halaman yang sama. Bila server tidak dapat menjalankan pencarian
 DNS, verifikasi ditolak dengan alasan yang jelas, bukan dianggap berhasil.
 
-Selama statusnya masih `pending` atau `failed`, host itu **belum melayani apa
-pun**. Sebelum diverifikasi, mengklaim sebuah hostname tidak sama dengan
-memilikinya.
+Selama statusnya masih `pending`, host itu **belum melayani apa pun**. Sebelum
+diverifikasi, mengklaim sebuah hostname tidak sama dengan memilikinya. Percobaan
+verifikasi yang gagal menyimpan alasannya dan membiarkan statusnya `pending`.
 
 **Rahasia.** Hanya hash token API dan token berbagi yang disimpan; nilai
 plaintext ditampilkan sekali. Penghapusan proyek bersifat dua tahap: sampah
 dulu, lalu pembersihan permanen manual atau terjadwal.
+
+**Paket dan kolaborasi.** Tier `starter` menetapkan 5 proyek/1 GB; `studio`
+menetapkan 25 proyek/5 GB dan mengaktifkan undangan. Akun yang telah ada
+sebelum penegakan paket dimigrasikan ke `legacy` dengan batas 10 GB agar tidak
+kehilangan akses. Undangan berlaku tujuh hari, hanya untuk email yang sama dan
+terverifikasi. Peran: `viewer` baca; `editor` ubah dan terbitkan; `admin` juga
+mengelola anggota dan setelan. Hanya owner yang menghapus proyek. Pembayaran,
+invoice, webhook, dan penagihan otomatis belum tersedia; operator mengubah tier.
 
 ---
 
@@ -236,7 +303,16 @@ php artisan luncur:purge-trash       # hapus permanen proyek kedaluwarsa
 
 `luncur:doctor` memeriksa konfigurasi nyata mesin ini dan melaporkan kegagalan
 untuk hal yang tidak dapat diverifikasi — misalnya mailer `log`, yang berarti
-tautan verifikasi dan reset kata sandi tidak akan pernah sampai.
+tautan verifikasi dan reset kata sandi tidak akan pernah sampai. Yang juga
+dilaporkan: status wajib-verifikasi email, migrasi yang tertunda, direktori
+revisi yang hilang atau tidak lengkap, dan antrean yang aktif dengan pekerjaan
+yang menunggu. Antrean yang aktif tanpa pekerjaan menunggu dianggap sehat, bukan
+peringatan.
+
+`luncur:purge-trash` menerima `--days=` untuk menimpa jendela retensi.
+Override yang kosong, bukan angka, atau nol **ditolak dengan exit code non-nol**
+— bukan diperlakukan sebagai "semua yang di sampah sudah kedaluwarsa", karena
+penghapusan di sana permanen.
 
 Jadwal bawaan (butuh `php artisan schedule:work` atau cron):
 
@@ -256,22 +332,23 @@ defaultnya mati.
 
 `config/luncur.php`:
 
-| Kunci                        | Default                              | Keterangan                                                         |
-| ---------------------------- | ------------------------------------ | ------------------------------------------------------------------ |
-| `preview_ttl`                | `900`                                | Umur capability token pratinjau (detik)                            |
-| `account_storage_bytes`      | `1073741824`                         | Kuota per akun, dihitung dari semua revisi termasuk yang di sampah |
-| `trash_days`                 | `7`                                  | Jendela retensi sebelum `luncur:purge-trash`                       |
-| `default_configuration`      | `{routing: static, not_found: null}` | Konfigurasi serving awal                                           |
-| `operator_emails`            | kosong                               | Allowlist akun operator                                            |
-| `require_email_verification` | `true` di produksi                   | Dapat dimatikan bila email belum dapat dikirim                     |
-| `content_origin`             | kosong                               | Origin terpisah untuk konten publik                                |
-| `queue_deployments`          | `false`                              | Siapkan unggahan di worker                                         |
+| Kunci                        | Default                              | Keterangan                                                   |
+| ---------------------------- | ------------------------------------ | ------------------------------------------------------------ |
+| `preview_ttl`                | `900`                                | Umur capability token pratinjau (detik)                      |
+| `account_storage_bytes`      | `10737418240`                        | Batas maksimum global penyimpanan; tier Starter lebih rendah |
+| `trash_days`                 | `7`                                  | Jendela retensi sebelum `luncur:purge-trash`                 |
+| `default_configuration`      | `{routing: static, not_found: null}` | Konfigurasi serving awal                                     |
+| `operator_emails`            | kosong                               | Allowlist akun operator                                      |
+| `require_email_verification` | `true` di produksi                   | Dapat dimatikan bila email belum dapat dikirim               |
+| `content_origin`             | kosong                               | Origin terpisah untuk konten publik                          |
+| `queue_deployments`          | `false`                              | Siapkan unggahan di worker                                   |
 
 Variabel `.env` terkait:
 
 ```dotenv
 LUNCUR_CONTENT_URL=
-LUNCUR_ACCOUNT_STORAGE_BYTES=1073741824
+LUNCUR_CUSTOM_DOMAIN_TARGET=
+LUNCUR_ACCOUNT_STORAGE_BYTES=10737418240
 LUNCUR_TRASH_DAYS=7
 LUNCUR_OPERATOR_EMAILS=
 LUNCUR_REQUIRE_EMAIL_VERIFICATION=
@@ -280,7 +357,7 @@ LUNCUR_QUEUE_DEPLOYMENTS=false
 
 ---
 
-## Tata letak penyimpanan
+## Penyimpanan dan cadangan
 
 ```
 storage/app/private/
@@ -291,15 +368,55 @@ storage/app/private/
 └── deployments/incoming/           # unggahan yang menunggu worker
 ```
 
-Database menyimpan metadata; filesystem menyimpan byte. Halaman **Penyimpanan**
-melaporkan ketidakcocokan keduanya (direktori yatim, snapshot tidak lengkap) dan
-pembersihan hanya menyentuh artefak yang terbukti tidak dirujuk dan lebih tua
-dari satu jam. Snapshot yang dirujuk rilis, ruang kerja, atau tautan aktif tidak
-pernah dihapus.
+Database menyimpan metadata; filesystem menyimpan byte.
+
+**Pembersihan bersifat berjenjang, bukan satu sapuan platform.**
+
+| Aksi                                      | Cakupan                                                                                       |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `POST /storage/inspect`                   | Laporan saja, tanpa mengubah apa pun.                                                         |
+| `POST /storage/prune`                     | Hanya artefak milik akun pemanggil: direktori snapshot yang dapat ditelusuri lewat proyeknya. |
+| `POST /operator/storage/prune` (operator) | Seluruh platform, termasuk artefak yang tidak dapat dipetakan ke satu akun.                   |
+
+Halaman **Penyimpanan** menampilkan hitungan dari pemeriksaan atau pembersihan
+terakhir — direktori revisi tanpa baris, direktori proyek tanpa baris, baris
+tanpa direktori, snapshot tidak lengkap, staging lama, ekspor lama, cadangan
+lama, dan unggahan tertinggal — beserta berapa artefak yang dibersihkan dan
+berapa yang dipertahankan. Tiap kategori ditandai cakupannya (`akun ini` atau
+`platform`): pembersihan milik akun tidak dapat melihat staging, ekspor,
+cadangan, dan unggahan tertinggal, karena artefak itu bernama acak dan bukan
+milik akun tertentu.
+
+Snapshot tidak lengkap dan baris tanpa direktori adalah kehilangan data nyata
+(berkasnya hilang dari disk), bukan ruang sisa, dan ditandai berbeda dari
+kategori lain. Pembersihan hanya menyentuh artefak yang terbukti tidak dirujuk
+dan lebih tua dari satu jam; snapshot yang dirujuk rilis, ruang kerja, atau
+tautan aktif tidak pernah dihapus. Retensi bersifat otomatis untuk sampah:
+`luncur:purge-trash` membebaskan berkas proyek di sampah setelah jendela
+retensi.
+
+**Panel operator** (`/operator`, hanya untuk `LUNCUR_OPERATOR_EMAILS`) menampilkan
+hitungan setiap kategori untuk seluruh platform dan menyediakan tombol
+**Bersihkan penyimpanan platform**. Setelah dijalankan, jumlah yang dibersihkan
+dan yang dipertahankan dilaporkan kembali di halaman yang sama. Akun non-operator
+mendapat `403`, baik untuk halamannya maupun untuk rutenya.
 
 Cadangan proyek memakai format portabel berversi (versi `1`), memuat hash dan
 ukuran setiap file untuk divalidasi saat impor, dan tidak memuat kredensial apa
 pun. Impor menghasilkan draft baru milik pengimpor.
+
+**Titik masuk cadangan:**
+
+| Aksi               | Titik masuk                                                                                                                                                     |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ekspor satu revisi | Tombol **Cadangan** di riwayat revisi halaman proyek, atau **Unduh cadangan** di halaman Bandingkan. `GET /projects/{project}/deployments/{deployment}/backup`. |
+| Impor              | Tombol **Impor cadangan** di dasbor. `POST /backups/import`, multipart dengan field `backup`.                                                                   |
+
+Impor membaca nama proyek dan konfigurasi penyajian dari manifest di dalam arsip,
+jadi tidak ada kolom nama yang harus diisi. Arsip diperlakukan sebagai masukan
+tidak tepercaya: versi format, path, ukuran, dan hash setiap file divalidasi
+ulang sebelum draft dibuat. Rute impor memakai limiter yang sama dengan
+pembuatan proyek.
 
 ---
 
@@ -313,7 +430,7 @@ composer ci:check    # pemeriksaan frontend + tipe + test
 Terpisah:
 
 ```bash
-php artisan test                     # 153 test, 979 asersi
+php artisan test                     # 266 test, 1857 asersi (hasil verifikasi roadmap)
 php vendor/bin/phpstan analyse       # 0 error
 php vendor/bin/pint --test           # format PHP
 npm run check                        # lint + format frontend
@@ -324,16 +441,20 @@ npm run types:check                  # tsc --noEmit
 
 ## Kesiapan produksi
 
-`php artisan luncur:doctor` melaporkan status sebenarnya. Yang perlu
+`php artisan luncur:doctor` melaporkan status yang dapat diamati. Yang perlu
 dikonfigurasi sebelum dipakai publik:
 
-- **SMTP nyata.** Bawaan `MAIL_MAILER=log` hanya menulis ke berkas, sehingga
-  verifikasi email dan reset kata sandi tidak akan sampai.
+- **SMTP nyata.** Bawaan `MAIL_MAILER=log` hanya menulis ke berkas; password
+  reset, verifikasi email, dan undangan anggota tidak akan terkirim.
 - **HTTPS + `SESSION_SECURE_COOKIE=true`**, dan `APP_DEBUG=false`.
 - **Worker antrean + scheduler** bila `LUNCUR_QUEUE_DEPLOYMENTS` diaktifkan.
 - **DNS dan TLS** untuk domain kustom. Luncur memverifikasi kepemilikan melalui
   catatan TXT, tetapi penerbitan sertifikat adalah pekerjaan reverse proxy
   (mis. Caddy atau certbot) — tidak ada sertifikat yang dipalsukan di sini.
+  Set `LUNCUR_CUSTOM_DOMAIN_TARGET` ke hostname CNAME ingress yang benar-benar
+  dikonfigurasi di reverse proxy. Permintaan host khusus dipetakan ke proyek
+  oleh middleware host setelah TXT lolos; DNS tetap harus diarahkan ke ingress
+  itu dan sertifikat TLS harus diterbitkan di sana. TXT bukan bukti TLS.
 - **`LUNCUR_CONTENT_URL`** bila konten publik harus berada di origin terpisah
   dari aplikasi.
 
@@ -362,6 +483,30 @@ resources/js/
 ├── hooks/                # draft lokal (IndexedDB)
 └── pages/                # dashboard, projects, activity, storage, operator, …
 ```
+
+---
+
+## Kolaborasi dan paket
+
+Analytics mendukung rentang 7, 30, atau 90 hari UTC dan CSV agregat melalui
+`GET /projects/{project}/analytics.csv?days=30`, hanya bagi owner. Hitungan
+mencakup tampilan halaman publik, bukan pengunjung unik; tak ada IP, cookie,
+referrer, query, maupun fingerprint.
+
+`starter`: 5 proyek/1 GB; `studio`: 25 proyek/5 GB dan kolaborasi; akun lama
+menggunakan `legacy` (10 GB) supaya migrasi tidak mengurangi kapasitas. Batas
+server-side juga menghitung proyek di sampah.
+
+Pemilik proyek dapat mengundang email terverifikasi melalui tab **Anggota**.
+Undangan berlaku tujuh hari dan dapat dicabut; penerima harus masuk dengan
+alamat email persis yang diundang. Peran `viewer` hanya membaca, `editor`
+mengubah dan menerbitkan, dan `admin` juga mengelola anggota serta setelan.
+Pemilik saja yang dapat menghapus proyek atau mengubah slug/nama. Operator
+tidak memperoleh akses ke isi proyek privat.
+
+Tier paket saat ini adalah batas produk, bukan integrasi pembayaran. Lihat
+**Paket akun** untuk batas. Penetapan tier oleh operator belum memiliki API
+pembayaran, webhook, invoice, atau siklus langganan.
 
 ---
 
