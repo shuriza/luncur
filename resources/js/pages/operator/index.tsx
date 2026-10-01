@@ -13,9 +13,25 @@ type OperatorProject = {
     suspendedAt: string | null;
     deployments: number;
 };
+type OperatorAccount = {
+    id: number;
+    name: string;
+    email: string;
+    plan: string;
+    projects: number;
+};
+
+type PlanOption = {
+    id: string;
+    label: string;
+    projects: number;
+    storage_bytes: number;
+};
 
 type Props = {
     projects: OperatorProject[];
+    accounts: OperatorAccount[];
+    planOptions: PlanOption[];
     storage: {
         orphan_directories: string[];
         orphan_project_directories: string[];
@@ -46,6 +62,8 @@ function formatBytes(bytes: number | null): string {
 
 export default function OperatorIndex({
     projects,
+    accounts,
+    planOptions,
     storage,
     freeSpace,
     queuedJobs,
@@ -106,6 +124,16 @@ export default function OperatorIndex({
                 preserveScroll: true,
                 onStart: () => setPruning(true),
                 onFinish: () => setPruning(false),
+            },
+        );
+    }
+
+    function changePlan(account: OperatorAccount, plan: string) {
+        router.patch(
+            `/operator/accounts/${account.id}/plan`,
+            { plan },
+            {
+                preserveScroll: true,
             },
         );
     }
@@ -223,6 +251,46 @@ export default function OperatorIndex({
                             ? 'Membersihkan…'
                             : 'Bersihkan penyimpanan platform'}
                     </button>
+                </section>
+
+                <section className="luncur-card space-y-3 rounded-2xl p-5">
+                    <h2 className="text-sm font-bold">Paket akun</h2>
+                    <p className="text-muted-foreground text-xs">
+                        Operator menetapkan tier yang menentukan batas proyek,
+                        penyimpanan, dan kolaborasi.
+                    </p>
+                    <div className="space-y-2">
+                        {accounts.map((account) => (
+                            <div
+                                key={account.id}
+                                className="flex flex-wrap items-center gap-3 rounded-xl border p-3"
+                            >
+                                <div className="min-w-0 flex-1">
+                                    <p className="truncate text-xs font-bold">
+                                        {account.email}
+                                    </p>
+                                    <p className="text-muted-foreground text-[11px]">
+                                        {account.name} · {account.projects}{' '}
+                                        proyek
+                                    </p>
+                                </div>
+                                <select
+                                    value={account.plan}
+                                    onChange={(event) =>
+                                        changePlan(account, event.target.value)
+                                    }
+                                    aria-label={`Paket ${account.email}`}
+                                    className="rounded-lg border px-2 py-1.5 text-xs"
+                                >
+                                    {planOptions.map((plan) => (
+                                        <option key={plan.id} value={plan.id}>
+                                            {plan.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        ))}
+                    </div>
                 </section>
 
                 <section className="space-y-3">

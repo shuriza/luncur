@@ -5,8 +5,9 @@ namespace App\Http\Controllers;
 use App\Models\ActivityEvent;
 use App\Models\Deployment;
 use App\Models\Project;
-use App\Services\ProjectReleaseService;
+use App\Models\User;
 use App\Services\ProjectService;
+use App\Services\ProjectReleaseService;
 use App\Services\SiteDeploymentService;
 use App\Services\StorageMaintenanceService;
 use Illuminate\Http\RedirectResponse;
@@ -52,6 +53,25 @@ class OperatorController extends Controller
                     'suspendedAt' => $project->suspended_at?->toIso8601String(),
                     'deployments' => $project->deployments()->count(),
                 ]),
+            'accounts' => User::query()
+                ->withCount('projects')
+                ->latest('created_at')
+                ->limit(100)
+                ->get(['id', 'name', 'email', 'plan'])
+                ->map(fn (User $user): array => [
+                    'id' => $user->id,
+                    'name' => $user->name,
+                    'email' => $user->email,
+                    'plan' => $user->plan,
+                    'projects' => $user->projects_count,
+                ]),
+            'planOptions' => collect((array) config('luncur.plans', []))
+                ->map(fn (array $plan, string $id): array => [
+                    'id' => $id,
+                    'label' => $plan['label'],
+                    'projects' => $plan['projects'],
+                    'storage_bytes' => $plan['storage_bytes'],
+                ])->values(),
             'storage' => $this->maintenance->inspect(),
             'freeSpace' => $this->maintenance->freeSpace(),
             'queuedJobs' => DB::table('jobs')->count(),

@@ -44,6 +44,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
     // artefacts that belong to every tenant, not just the caller's.
     Route::post('operator/storage/prune', [StorageController::class, 'prunePlatform'])
         ->name('operator.storage.prune');
+    Route::patch('operator/accounts/{user}/plan', [AccountPlanController::class, 'change'])
+        ->middleware('throttle:10,1')
+        ->name('operator.accounts.plan');
 
     // Importing a backup creates a project, so it carries the same limiter as
     // project creation; otherwise the ceiling is trivially bypassed by
