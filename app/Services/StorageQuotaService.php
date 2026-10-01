@@ -18,7 +18,7 @@ class StorageQuotaService
 {
     public function limit(): int
     {
-        return (int) config('luncur.account_storage_bytes', 1073741824);
+        return app(AccountPlanService::class)->storageLimit(auth()->user() ?? new User(['plan' => 'legacy']));
     }
 
     public function used(User $user): int
@@ -39,7 +39,7 @@ class StorageQuotaService
 
     public function remaining(User $user): int
     {
-        return max(0, $this->limit() - $this->used($user) - $this->reserved($user));
+        return max(0, $this->limitFor($user) - $this->used($user) - $this->reserved($user));
     }
 
     /**
@@ -47,17 +47,7 @@ class StorageQuotaService
      */
     public function summary(User $user): array
     {
-        $used = $this->used($user);
-        $reserved = $this->reserved($user);
-        $limit = $this->limit();
-
-        return [
-            'used' => $used,
-            'reserved' => $reserved,
-            'limit' => $limit,
-            'remaining' => max(0, $limit - $used - $reserved),
-            'percent' => $limit > 0 ? round((($used + $reserved) / $limit) * 100, 1) : 0.0,
-        ];
+        return $this->summaryFor($user);
     }
 
     /**
@@ -70,6 +60,27 @@ class StorageQuotaService
                 'upload' => 'Penyimpanan akun tidak cukup. Hapus revisi lama atau proyek di sampah untuk melanjutkan.',
             ]);
         }
+    }
+
+    public function limitFor(User $user): int
+    {
+        return app(AccountPlanService::class)->storageLimit($user);
+    }
+
+    /** @return array{used: int, reserved: int, limit: int, remaining: int, percent: float} */
+    public function summaryFor(User $user): array
+    {
+        $used = $this->used($user);
+        $reserved = $this->reserved($user);
+        $limit = $this->limitFor($user);
+
+        return [
+            'used' => $used,
+            'reserved' => $reserved,
+            'limit' => $limit,
+            'remaining' => max(0, $limit - $used - $reserved),
+            'percent' => $limit > 0 ? round((($used + $reserved) / $limit) * 100, 1) : 0.0,
+        ];
     }
 
     /**

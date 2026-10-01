@@ -22,7 +22,9 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Inertia\Testing\AssertableInertia;
+use RuntimeException;
 use Tests\TestCase;
 use ZipArchive;
 
@@ -194,6 +196,165 @@ class OperationsTest extends TestCase
         // Running the same job twice must not produce a second revision.
         $job->handle(app(SiteDeploymentService::class));
         $this->assertSame(1, $project->deployments()->count());
+    }
+
+    /**
+     * A failed attempt must leave the parked archive alone, or the retry has
+     * nothing to unpack: it used to be deleted in a `finally`, so the second
+     * attempt returned quietly and the queue recorded the job as successful
+     * with no revision to show for it.
+     */
+    public function test_a_retry_after_a_transient_failure_still_produces_the_revision(): void
+    {
+        config(['luncur.queue_deployments' => true, 'queue.default' => 'database']);
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Ulang', 'ulang');
+
+        $this->actingAs($owner)
+            ->post(route('deployments.store', $project), [
+                'upload' => $this->zipUpload(['index.html' => '<h1>Ulang</h1>']),
+            ])
+            ->assertSessionHasNoErrors();
+
+        $reserved = $project->deployments()->latest('id')->firstOrFail();
+        $parked = null;
+        foreach (Storage::disk('local')->files('deployments/incoming') as $path) {
+            $parked = $path;
+            break;
+        }
+        $this->assertNotNull($parked, 'Upload was not parked for the worker.');
+
+        // The first attempt hits a transient fault; the second one is handed the
+        // same archive, which is the whole point of asking for a retry.
+        $service = new class extends SiteDeploymentService
+        {
+            public int $calls = 0;
+
+            public function prepareReservedDeployment(
+                Deployment $deployment,
+                UploadedFile $upload,
+                ?Project $project = null,
+            ): Deployment {
+                if (++$this->calls === 1) {
+                    throw new RuntimeException('Gangguan sesaat pada penyimpanan.');
+                }
+
+                return parent::prepareReservedDeployment($deployment, $upload, $project);
+            }
+        };
+
+        $job = new ProcessDeploymentJob(
+            deploymentId: $reserved->id,
+            actorId: $owner->id,
+            storedPath: $parked,
+            originalName: 'site.zip',
+        );
+
+        try {
+            $job->handle($service);
+            $this->fail('The first attempt was expected to fail.');
+        } catch (RuntimeException) {
+            // The worker will release the job and try again.
+        }
+
+        $this->assertTrue(Storage::disk('local')->exists($parked));
+        $this->assertTrue($reserved->fresh()->isProcessing());
+
+        $job->handle($service);
+
+        $finished = $reserved->fresh();
+        $this->assertTrue($finished->isReady());
+        $this->assertSame(1, $finished->file_count);
+        $this->assertSame(1, $project->deployments()->count());
+        $this->assertFalse(Storage::disk('local')->exists($parked));
+    }
+
+    /**
+     * A rejection is permanent, so the queue has to record it: the attempts are
+     * spent, the reason is logged, and the parked archive goes away.
+     */
+    public function test_an_exhausted_queued_upload_is_recorded_as_a_failure(): void
+    {
+        config(['luncur.queue_deployments' => true, 'queue.default' => 'database']);
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Gagal', 'gagal');
+
+        // The request never opens the archive, so a ZIP without an entry point
+        // is accepted here and rejected by the worker.
+        $this->actingAs($owner)
+            ->post(route('deployments.store', $project), [
+                'upload' => $this->zipUpload(['about.html' => '<h1>Tentang</h1>']),
+            ])
+            ->assertSessionHasNoErrors();
+
+        $reserved = $project->deployments()->latest('id')->firstOrFail();
+        $parked = null;
+        foreach (Storage::disk('local')->files('deployments/incoming') as $path) {
+            $parked = $path;
+            break;
+        }
+        $this->assertNotNull($parked, 'Upload was not parked for the worker.');
+
+        $job = new ProcessDeploymentJob(
+            deploymentId: $reserved->id,
+            actorId: $owner->id,
+            storedPath: $parked,
+            originalName: 'site.zip',
+        );
+
+        try {
+            $job->handle(app(SiteDeploymentService::class));
+            $this->fail('An archive without index.html was expected to be rejected.');
+        } catch (ValidationException) {
+            // The revision explains itself and the worker tries once more.
+        }
+
+        $this->assertTrue(Storage::disk('local')->exists($parked));
+        $this->assertTrue($reserved->fresh()->isFailed());
+
+        // Only the exhausted attempts take the archive away.
+        $job->failed(new RuntimeException('Revisi tidak dapat disiapkan.'));
+        $this->assertFalse(Storage::disk('local')->exists($parked));
+    }
+
+    /**
+     * A revision that never committed has no directory, and that is normal.
+     * Reporting it as loss made the doctor's verdict useless: every rejected
+     * upload and every in-flight one counted as data loss.
+     */
+    public function test_revisions_without_a_directory_are_only_loss_when_they_are_ready(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Kosong', 'kosong');
+        $deployments = app(SiteDeploymentService::class);
+        $ready = $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Ada</h1>'));
+
+        $pending = $deployments->createProcessingDeployment(
+            project: $project,
+            actor: $owner,
+            source: 'upload',
+            originalName: 'site.zip',
+            expectedVersion: null,
+            note: null,
+            reservedSize: 2048,
+        );
+        $deployments->failDeployment($pending, 'Revisi tidak dapat disiapkan.');
+
+        $this->assertSame(
+            [],
+            app(StorageMaintenanceService::class)->inspect()['missing_directories'],
+        );
+
+        Artisan::call('luncur:doctor');
+        $this->assertMatchesRegularExpression('/Konsistensi berkas\s*\|\s*OK/', $this->doctorOutput());
+
+        // A revision the database calls ready and the disk does not is loss.
+        File::deleteDirectory($deployments->directory($project, $ready));
+
+        $this->assertSame(
+            [storage_path("app/private/sites/{$project->id}/{$ready->id}")],
+            app(StorageMaintenanceService::class)->inspect()['missing_directories'],
+        );
     }
 
     public function test_the_reaper_fails_abandoned_work_and_returns_its_space(): void
@@ -995,6 +1156,45 @@ class OperationsTest extends TestCase
         $this->assertSame(2, $created['share']->fresh()->access_count);
     }
 
+    /**
+     * Only a page that was actually served is a visit.
+     *
+     * Counting happened before the response was known, so a request for a
+     * missing page under static routing inflated the figure the owner reads,
+     * and an explicitly named `.html` page was treated as an asset, so a
+     * multi-page share reported fewer views than it had.
+     */
+    public function test_a_share_counts_a_named_page_and_not_a_missing_one(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Hitung', 'hitung');
+        $deployment = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<a href="/halaman.html">Halaman</a>',
+            'halaman.html' => '<h1>Halaman kedua</h1>',
+        ]));
+
+        $created = app(ProjectAccessService::class)->share(
+            project: $project,
+            actor: $owner,
+            deploymentId: $deployment->id,
+            label: 'Klien',
+            ttlDays: 7,
+        );
+
+        $token = $created['token'];
+
+        $this->get('/sh/'.$token.'/')->assertOk();
+        $this->assertSame(1, $created['share']->fresh()->access_count);
+
+        // A page with an explicit .html name is a page, not an asset.
+        $this->get('/sh/'.$token.'/halaman.html')->assertOk();
+        $this->assertSame(2, $created['share']->fresh()->access_count);
+
+        // A path the revision does not contain is not a visit.
+        $this->get('/sh/'.$token.'/tidak-ada.html')->assertNotFound();
+        $this->assertSame(2, $created['share']->fresh()->access_count);
+    }
+
     public function test_the_doctor_fails_when_mail_cannot_be_delivered(): void
     {
         // A log mailer is reported as a failure, not as a warning: registration
@@ -1068,5 +1268,554 @@ class OperationsTest extends TestCase
                 ->has('projects', 1));
 
         $this->actingAs($owner)->get(route('operator.index'))->assertForbidden();
+    }
+
+    /**
+     * The maintenance pass deletes files. Scoped to the caller it can only
+     * reach that account's own site directories; the platform-wide sweep is an
+     * operator action, because a leftover directory under another account's
+     * project is not the caller's to delete.
+     */
+    public function test_a_scoped_prune_cannot_touch_another_accounts_leftovers(): void
+    {
+        $owner = User::factory()->create();
+        $other = User::factory()->create();
+        $project = $this->makeProject($owner, 'Milik', 'milik');
+        $foreign = $this->makeProject($other, 'Orang lain', 'orang-lain');
+        $deployments = app(SiteDeploymentService::class);
+        $mine = $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Milik</h1>'));
+        $theirs = $deployments->deployUpload($foreign, $other, $this->htmlUpload('<h1>Lain</h1>'));
+
+        // A crash left unreferenced revision directories behind in both
+        // accounts, old enough that no pass would keep them.
+        $mineOrphans = [
+            dirname($deployments->directory($project, $mine)).DIRECTORY_SEPARATOR.str_repeat('a', 26),
+            dirname($deployments->directory($project, $mine)).DIRECTORY_SEPARATOR.str_repeat('c', 26),
+        ];
+        $theirOrphan = dirname($deployments->directory($foreign, $theirs))
+            .DIRECTORY_SEPARATOR.str_repeat('b', 26);
+
+        foreach ([...$mineOrphans, $theirOrphan] as $orphan) {
+            File::ensureDirectoryExists($orphan);
+            File::put($orphan.DIRECTORY_SEPARATOR.'index.html', '<h1>Yatim</h1>');
+            touch($orphan, time() - 7200);
+        }
+
+        $staleStaging = storage_path('app/private/staging/'.str_repeat('a', 26));
+        File::ensureDirectoryExists($staleStaging);
+        touch($staleStaging, time() - 7200);
+
+        // Scoped at the service level: the caller's own leftover goes, and
+        // nothing that cannot be attributed to the caller is touched.
+        $maintenance = app(StorageMaintenanceService::class);
+        $maintenance->prune(3600, $owner->id);
+
+        $this->assertDirectoryDoesNotExist($mineOrphans[0]);
+        $this->assertDirectoryExists($theirOrphan);
+        $this->assertDirectoryExists($staleStaging);
+
+        // The ordinary pass cleans the caller's own leftover and leaves the
+        // other account's alone.
+        $this->actingAs($owner)->post(route('storage.prune'))->assertSessionHas('success');
+        $this->assertDirectoryDoesNotExist($mineOrphans[1]);
+        $this->assertDirectoryExists($theirOrphan);
+        $this->assertDirectoryExists($deployments->directory($foreign, $theirs));
+
+        // The platform-wide pass is not reachable without the operator gate.
+        $this->actingAs($owner)->post(route('operator.storage.prune'))->assertForbidden();
+        $this->assertDirectoryExists($theirOrphan);
+
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+
+        $this->actingAs($operator)->post(route('operator.storage.prune'))->assertSessionHas('success');
+        $this->assertDirectoryDoesNotExist($theirOrphan);
+        $this->assertDirectoryDoesNotExist($staleStaging);
+
+        // Live content survives the platform-wide pass too.
+        $this->assertDirectoryExists($deployments->directory($project, $mine));
+        $this->assertDirectoryExists($deployments->directory($foreign, $theirs));
+    }
+
+    /**
+     * A scoped report says nothing about the shared areas: staging, exports,
+     * backups, and parked uploads are named with random ULIDs, so nothing
+     * proves which account they belonged to. The verdict has to count every
+     * category the report carries, including the ones it can never fill.
+     */
+    public function test_a_scoped_inspection_reports_nothing_it_cannot_attribute(): void
+    {
+        $owner = User::factory()->create();
+        $other = User::factory()->create();
+        $project = $this->makeProject($owner, 'Tertinggal', 'tertinggal');
+        $foreign = $this->makeProject($other, 'Asing', 'asing');
+        $deployments = app(SiteDeploymentService::class);
+        $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Ada</h1>'));
+        $foreignDeployment = $deployments->deployUpload($foreign, $other, $this->htmlUpload('<h1>Asing</h1>'));
+
+        // Another account's leftover revision directory, plus one artefact in
+        // every shared area, all old enough for a platform pass to remove.
+        $foreignOrphan = dirname($deployments->directory($foreign, $foreignDeployment))
+            .DIRECTORY_SEPARATOR.str_repeat('f', 26);
+        File::ensureDirectoryExists($foreignOrphan);
+        touch($foreignOrphan, time() - 7200);
+
+        $staleDirectory = storage_path('app/private/staging/'.str_repeat('a', 26));
+        File::ensureDirectoryExists($staleDirectory);
+        touch($staleDirectory, time() - 7200);
+
+        $staleFiles = [
+            storage_path('app/private/deployments/incoming/'.str_repeat('d', 26).'-site.zip'),
+            storage_path('app/private/exports/deployment-lama'),
+            storage_path('app/private/backups/project-backup-lama'),
+        ];
+
+        foreach ($staleFiles as $path) {
+            File::ensureDirectoryExists(dirname($path));
+            file_put_contents($path, 'zip');
+            touch($path, time() - 7200);
+        }
+
+        $this->actingAs($owner)->post(route('storage.inspect'))
+            ->assertSessionHas('success', fn (string $message): bool => str_contains($message, 'konsisten'))
+            ->assertSessionHas('maintenance', function (array $counts): bool {
+                // Every category the page can show is carried, even when a
+                // scoped run can only ever leave it at zero.
+                $keys = array_keys($counts);
+                sort($keys);
+
+                return $keys === [
+                    'cleaned', 'incomplete_directories', 'kept', 'missing_directories',
+                    'orphan_directories', 'orphan_project_directories', 'stale_backups',
+                    'stale_exports', 'stale_incoming', 'stale_staging',
+                ]
+                    && $counts['stale_staging'] === 0
+                    && $counts['stale_exports'] === 0
+                    && $counts['stale_backups'] === 0
+                    && $counts['stale_incoming'] === 0
+                    && $counts['orphan_directories'] === 0;
+            });
+
+        // Reported by nothing means deleted by nothing.
+        foreach ($staleFiles as $path) {
+            $this->assertFileExists($path);
+        }
+        $this->assertDirectoryExists($staleDirectory);
+        $this->assertDirectoryExists($foreignOrphan);
+
+        // The counts are handed to the page on the next load, so the page does
+        // not have to pay for a fresh scan to show them.
+        $this->actingAs($owner)->get(route('storage.index'))
+            ->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->component('storage/index')
+                ->where('maintenance.stale_incoming', 0)
+                ->where('maintenance.orphan_directories', 0)
+                ->where('maintenance.cleaned', null)
+                ->where('maintenance.kept', null));
+    }
+
+    /**
+     * The platform pass flashes the same counts, with what it actually removed.
+     */
+    public function test_the_platform_prune_reports_what_it_cleaned(): void
+    {
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+
+        $staging = storage_path('app/private/staging/'.str_repeat('a', 26));
+        $parked = storage_path('app/private/deployments/incoming/'.str_repeat('d', 26).'-site.zip');
+
+        File::ensureDirectoryExists($staging);
+        touch($staging, time() - (3 * 86400));
+
+        File::ensureDirectoryExists(dirname($parked));
+        file_put_contents($parked, 'zip');
+        touch($parked, time() - (3 * 86400));
+
+        $this->actingAs($operator)->post(route('operator.storage.prune'))
+            ->assertSessionHas('success', fn (string $message): bool => str_contains($message, '2 berkas sementara dibersihkan'))
+            ->assertSessionHas('maintenance', fn (array $counts): bool => $counts['cleaned'] === 2
+                && $counts['kept'] === 0
+                && $counts['stale_staging'] === 0
+                && $counts['stale_incoming'] === 0);
+
+        $this->assertDirectoryDoesNotExist($staging);
+        $this->assertFileDoesNotExist($parked);
+    }
+
+    public function test_the_storage_page_starts_without_maintenance_counts(): void
+    {
+        $owner = User::factory()->create();
+
+        // Nothing has been inspected yet, so the page is told so rather than
+        // paying for a full scan on every load.
+        $this->actingAs($owner)->get(route('storage.index'))
+            ->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->component('storage/index')
+                ->where('maintenance', null));
+    }
+
+    /**
+     * Deletion is two-stage. A live project reaching the permanent-purge route
+     * is a mistake, not a request to destroy it in one step.
+     */
+    public function test_a_live_project_cannot_be_permanently_purged(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Hidup', 'hidup');
+        $deployments = app(SiteDeploymentService::class);
+        $deployment = $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Hidup</h1>'));
+        $directory = $deployments->directory($project, $deployment);
+
+        $this->actingAs($owner)
+            ->post(route('storage.projects.purge', $project))
+            ->assertSessionHas('error');
+
+        $this->assertDatabaseHas('projects', ['id' => $project->id]);
+        $this->assertDirectoryExists($directory);
+
+        // Trashed first, then purged: the documented path still works.
+        $project->delete();
+
+        $this->actingAs($owner)
+            ->post(route('storage.projects.purge', $project))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseMissing('projects', ['id' => $project->id]);
+        $this->assertDirectoryDoesNotExist($directory);
+    }
+
+    /**
+     * An operator deleting a tenant's project is the most consequential action
+     * on the panel, and the class promises every action is recorded.
+     */
+    public function test_an_operator_purge_is_recorded_as_an_activity_event(): void
+    {
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+
+        $owner = User::factory()->create();
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+        $project = $this->makeProject($owner, 'Bersih', 'bersih');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Bersih</h1>'));
+
+        $this->actingAs($operator)->delete(route('operator.purge', $project))->assertRedirect();
+
+        $this->assertDatabaseMissing('projects', ['id' => $project->id]);
+
+        // The foreign key nulls the project out with the row, so the entry has
+        // to carry its own identity to stay readable.
+        $event = DB::table('activity_events')->where('action', 'operator_purged')->first();
+        $this->assertNotNull($event, 'The operator purge left no activity event.');
+        $this->assertSame($operator->id, (int) $event->actor_id);
+        $this->assertNull($event->project_id);
+
+        $details = json_decode((string) $event->details, true);
+        $this->assertSame($project->slug, $details['slug'] ?? null);
+        $this->assertSame($project->name, $details['name'] ?? null);
+    }
+
+    /**
+     * Account emails are stored the way the user typed them, so the operator
+     * allowlist must not depend on case.
+     */
+    public function test_a_mixed_case_operator_email_can_operate(): void
+    {
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+
+        $operator = User::factory()->create(['email' => 'OPERATOR@Example.Test']);
+
+        $this->actingAs($operator)->get(route('operator.index'))->assertOk();
+
+        $intruder = User::factory()->create(['email' => 'bukan-operator@example.test']);
+        $this->actingAs($intruder)->get(route('operator.index'))->assertForbidden();
+    }
+
+    /**
+     * Scoping the owner's view must not scope the operator panel: seeing every
+     * tenant's leftovers is the whole point of that surface.
+     */
+    public function test_the_operator_panel_keeps_the_platform_wide_view(): void
+    {
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+
+        $owner = User::factory()->create();
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+        $project = $this->makeProject($owner, 'Yatim', 'yatim');
+        $deployments = app(SiteDeploymentService::class);
+        $deployment = $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Yatim</h1>'));
+
+        $leftover = dirname($deployments->directory($project, $deployment))
+            .DIRECTORY_SEPARATOR.str_repeat('a', 26);
+        File::ensureDirectoryExists($leftover);
+
+        $this->actingAs($operator)->get(route('operator.index'))
+            ->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->component('operator/index')
+                ->has('storage.orphan_directories', 1));
+    }
+
+    /**
+     * The report is a table, so it is read as one flattened string: a row's
+     * label and its status only mean something together, and the wrapping the
+     * table does inserts whitespace the assertions must not depend on.
+     */
+    private function doctorOutput(): string
+    {
+        return (string) preg_replace('/\s+/', ' ', Artisan::output());
+    }
+
+    public function test_the_doctor_reports_a_disabled_email_verification_requirement(): void
+    {
+        config(['luncur.require_email_verification' => false]);
+
+        Artisan::call('luncur:doctor');
+        $output = $this->doctorOutput();
+
+        $this->assertMatchesRegularExpression('/Wajib verifikasi email\s*\|\s*PERHATIAN/', $output);
+        $this->assertStringContainsString('tanpa alamat terverifikasi', $output);
+
+        // Enabled, the same check is satisfied and says so.
+        config(['luncur.require_email_verification' => true]);
+
+        Artisan::call('luncur:doctor');
+
+        $this->assertMatchesRegularExpression('/Wajib verifikasi email\s*\|\s*OK/', $this->doctorOutput());
+    }
+
+    /**
+     * A deployment whose files are missing from disk is data loss, and it used
+     * to be reported as a consistent store.
+     */
+    public function test_the_doctor_reports_incomplete_deployment_directories(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Hilang', 'hilang');
+        $deployments = app(SiteDeploymentService::class);
+        $deployment = $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Ada</h1>'));
+
+        File::delete($deployments->directory($project, $deployment).DIRECTORY_SEPARATOR.'index.html');
+
+        Artisan::call('luncur:doctor');
+        $output = $this->doctorOutput();
+
+        $this->assertMatchesRegularExpression('/Konsistensi berkas\s*\|\s*GAGAL/', $output);
+        $this->assertStringContainsString('1 direktori tidak lengkap', $output);
+    }
+
+    public function test_the_doctor_reports_pending_migrations(): void
+    {
+        DB::table('migrations')->orderByDesc('id')->limit(1)->delete();
+
+        Artisan::call('luncur:doctor');
+        $output = $this->doctorOutput();
+
+        $this->assertMatchesRegularExpression('/Basis data\s*\|\s*PERHATIAN/', $output);
+        $this->assertStringContainsString('migrasi tertunda', $output);
+    }
+
+    /**
+     * An enabled queue with nothing waiting is healthy. Warning about it either
+     * way trains the operator to ignore the row that matters.
+     */
+    public function test_the_doctor_accepts_an_enabled_queue_with_nothing_waiting(): void
+    {
+        config(['luncur.queue_deployments' => true, 'queue.default' => 'database']);
+
+        Artisan::call('luncur:doctor');
+        $output = $this->doctorOutput();
+
+        $this->assertMatchesRegularExpression('/Antrean deployment\s*\|\s*OK/', $output);
+        $this->assertStringNotContainsString('queue:work', $output);
+
+        // With work waiting, the warning is earned.
+        DB::table('jobs')->insert([
+            'queue' => 'default',
+            'payload' => '{}',
+            'attempts' => 0,
+            'reserved_at' => null,
+            'available_at' => time(),
+            'created_at' => time(),
+        ]);
+
+        Artisan::call('luncur:doctor');
+        $output = $this->doctorOutput();
+
+        $this->assertMatchesRegularExpression('/Antrean deployment\s*\|\s*PERHATIAN/', $output);
+        $this->assertStringContainsString('queue:work', $output);
+    }
+
+    /**
+     * A mistyped retention override must not be read as "everything expired".
+     */
+    public function test_purge_trash_refuses_an_unusable_days_override(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Sampah', 'sampah');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Sampah</h1>'));
+        $project->delete();
+
+        foreach (['', 'abc', '0', '-3', '7hari'] as $unusable) {
+            $exit = $this->artisan('luncur:purge-trash', ['--days' => $unusable])->run();
+
+            // Nothing is deleted first, and the refusal is reported as a
+            // failure so a scheduler surfaces it.
+            $this->assertDatabaseHas('projects', ['id' => $project->id]);
+            $this->assertSame(1, $exit);
+        }
+
+        // A real number still works, and a recent trash entry is still kept.
+        $this->artisan('luncur:purge-trash', ['--days' => '1'])->assertSuccessful();
+        $this->assertDatabaseHas('projects', ['id' => $project->id]);
+    }
+
+    /**
+     * A project directory whose row is gone is leftover storage: nothing else
+     * reports it, and it used to be invisible to both the report and the pass.
+     */
+    public function test_a_project_directory_without_a_row_is_reported_and_reclaimed(): void
+    {
+        $owner = User::factory()->create();
+        $deployments = app(SiteDeploymentService::class);
+        $live = $this->makeProject($owner, 'Hidup', 'hidup');
+        $liveDeployment = $deployments->deployUpload($live, $owner, $this->htmlUpload('<h1>Hidup</h1>'));
+
+        // An emptied project directory: no row, and no subdirectories at all.
+        $empty = storage_path('app/private/sites/'.str_repeat('e', 26));
+        File::ensureDirectoryExists($empty);
+        touch($empty, time() - 7200);
+
+        // A project directory whose row and revisions are both gone.
+        $dead = $this->makeProject($owner, 'Mati', 'mati');
+        $deadDeployment = $deployments->deployUpload($dead, $owner, $this->htmlUpload('<h1>Mati</h1>'));
+        $deadDirectory = dirname($deployments->directory($dead, $deadDeployment));
+        DB::table('projects')->where('id', $dead->id)->delete();
+        touch($deadDirectory, time() - 7200);
+
+        $service = app(StorageMaintenanceService::class);
+        $report = $service->inspect();
+
+        $this->assertEqualsCanonicalizing(
+            [$this->normalizePath($empty), $this->normalizePath($deadDirectory)],
+            $this->normalizePaths($report['orphan_project_directories']),
+        );
+        $this->assertSame([], $report['orphan_directories']);
+
+        // A project that still has a row — even a trashed one — is not leftover.
+        $trashed = $this->makeProject($owner, 'Sampah', 'sampah');
+        $trashedDeployment = $deployments->deployUpload($trashed, $owner, $this->htmlUpload('<h1>Sampah</h1>'));
+        $trashedDirectory = dirname($deployments->directory($trashed, $trashedDeployment));
+        $trashed->delete();
+
+        $this->assertNotContains(
+            $this->normalizePath($trashedDirectory),
+            $this->normalizePaths($service->inspect()['orphan_project_directories']),
+        );
+
+        $service->prune(3600);
+
+        $this->assertDirectoryDoesNotExist($empty);
+        $this->assertDirectoryDoesNotExist($deadDirectory);
+        $this->assertDirectoryExists($deployments->directory($live, $liveDeployment));
+        $this->assertDirectoryExists($deployments->directory($trashed, $trashedDeployment));
+    }
+
+    /**
+     * Backup archives are written to their own temporary area, and a request
+     * that dies before the response is sent leaves one behind.
+     */
+    public function test_stale_backup_archives_are_reported_and_pruned(): void
+    {
+        $root = storage_path('app/private/backups');
+        File::ensureDirectoryExists($root);
+
+        $stale = $root.DIRECTORY_SEPARATOR.'project-backup-lama';
+        $fresh = $root.DIRECTORY_SEPARATOR.'project-backup-baru';
+        file_put_contents($stale, 'zip');
+        file_put_contents($fresh, 'zip');
+        touch($stale, time() - 7200);
+
+        $service = app(StorageMaintenanceService::class);
+        $reported = $this->normalizePaths($service->inspect()['stale_backups']);
+
+        $this->assertContains($this->normalizePath($stale), $reported);
+        $this->assertNotContains($this->normalizePath($fresh), $reported);
+
+        $service->prune(3600);
+
+        $this->assertFileDoesNotExist($stale);
+        $this->assertFileExists($fresh);
+    }
+
+    /**
+     * The plan reports what nothing references. It takes no "keep the newest N"
+     * parameter, because every release deployment is already protected and no
+     * route deletes a single immutable revision.
+     */
+    public function test_the_retention_plan_reports_only_unreferenced_revisions(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Retensi', 'retensi');
+        $deployments = app(SiteDeploymentService::class);
+
+        $orphan = $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Satu</h1>'));
+        $working = $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Dua</h1>'));
+
+        $plan = app(StorageMaintenanceService::class)->retentionPlan($project->refresh());
+
+        $this->assertSame([$orphan->id], array_column($plan['candidates'], 'id'));
+        $this->assertSame((int) $orphan->total_size, $plan['reclaimable']);
+        $this->assertSame(1, $plan['protected']);
+        $this->assertSame($working->id, $project->working_deployment_id);
+    }
+
+    /**
+     * The quota charges every immutable revision, so the trash page has to
+     * report all of them: reporting only the working copy understates what
+     * emptying the trash frees.
+     */
+    public function test_the_trash_page_sums_every_revision(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Jumlah', 'jumlah');
+        $deployments = app(SiteDeploymentService::class);
+        $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Satu</h1>'));
+        $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Dua yang jauh lebih panjang</h1>'));
+
+        $expectedFiles = (int) $project->deployments()->sum('file_count');
+        $expectedBytes = (int) $project->deployments()->sum('total_size');
+        $workingBytes = (int) $project->workingDeployment->total_size;
+
+        $this->assertGreaterThan(
+            $workingBytes,
+            $expectedBytes,
+            'The two revisions must differ in size for this test to mean anything.',
+        );
+
+        $project->delete();
+
+        $this->actingAs($owner)->get(route('trash.index'))
+            ->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->component('trash/index')
+                ->has('projects.data', 1)
+                ->where('projects.data.0.fileCount', $expectedFiles)
+                ->where('projects.data.0.totalSize', $expectedBytes));
+    }
+
+    /**
+     * @param  list<string>  $paths
+     * @return list<string>
+     */
+    private function normalizePaths(array $paths): array
+    {
+        return array_map(fn (string $path): string => $this->normalizePath($path), $paths);
+    }
+
+    private function normalizePath(string $path): string
+    {
+        return str_replace('\\', '/', $path);
     }
 }

@@ -1,6 +1,7 @@
-import { Head, router } from '@inertiajs/react';
-import { AlertTriangle, ServerCog } from 'lucide-react';
+import { Head, router, usePage } from '@inertiajs/react';
+import { AlertTriangle, RefreshCcw, ServerCog } from 'lucide-react';
 import { useState } from 'react';
+import { prune as prunePlatform } from '@/routes/operator/storage';
 
 type OperatorProject = {
     id: string;
@@ -17,10 +18,13 @@ type Props = {
     projects: OperatorProject[];
     storage: {
         orphan_directories: string[];
+        orphan_project_directories: string[];
         missing_directories: string[];
         incomplete_directories: string[];
         stale_staging: string[];
         stale_exports: string[];
+        stale_backups: string[];
+        stale_incoming: string[];
     };
     freeSpace: number | null;
     queuedJobs: number;
@@ -48,14 +52,63 @@ export default function OperatorIndex({
     failedJobs,
     counts,
 }: Props) {
+    const { flash } = usePage().props;
     const [reasons, setReasons] = useState<Record<string, string>>({});
+    const [pruning, setPruning] = useState(false);
 
     const issues =
         storage.orphan_directories.length +
+        storage.orphan_project_directories.length +
         storage.missing_directories.length +
         storage.incomplete_directories.length +
         storage.stale_staging.length +
-        storage.stale_exports.length;
+        storage.stale_exports.length +
+        storage.stale_backups.length +
+        storage.stale_incoming.length;
+
+    /**
+     * The categories the maintenance pass reports, in the order it removes
+     * them. Every one is listed: leaving a category out of this panel let it
+     * grow unnoticed while the total still looked clean.
+     */
+    const categories: Array<[string, string[]]> = [
+        ['Direktori revisi tanpa baris', storage.orphan_directories],
+        ['Direktori proyek tanpa baris', storage.orphan_project_directories],
+        ['Baris tanpa direktori', storage.missing_directories],
+        ['Snapshot tidak lengkap', storage.incomplete_directories],
+        ['Staging lama', storage.stale_staging],
+        ['Ekspor lama', storage.stale_exports],
+        ['Cadangan lama', storage.stale_backups],
+        ['Unggahan tertinggal', storage.stale_incoming],
+    ];
+
+    /**
+     * Platform-wide maintenance pass.
+     *
+     * The owner-scoped pass on the storage page can only reach artefacts
+     * attributable to one account; staging, exports, backups, and parked
+     * uploads carry random identifiers and belong to nobody, so sweeping them
+     * is an operator action. The counts come back in the flash message.
+     */
+    function runPlatformPrune() {
+        if (
+            !window.confirm(
+                'Jalankan pembersihan platform? Artefak yang terbukti tidak dirujuk dan lebih tua dari satu jam akan dihapus untuk seluruh akun.',
+            )
+        ) {
+            return;
+        }
+
+        router.post(
+            prunePlatform.url(),
+            {},
+            {
+                preserveScroll: true,
+                onStart: () => setPruning(true),
+                onFinish: () => setPruning(false),
+            },
+        );
+    }
 
     function suspend(project: OperatorProject) {
         const reason = (reasons[project.id] ?? '').trim();
@@ -84,6 +137,24 @@ export default function OperatorIndex({
                     </p>
                 </div>
 
+                {/*
+                    One banner for every action on this page: suspend, resume,
+                    and the platform maintenance pass. The maintenance pass
+                    reports how many artefacts it removed and how many it kept,
+                    so the numbers are read from the message the controller
+                    flashes.
+                */}
+                {flash.success && (
+                    <p className="rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
+                        {flash.success}
+                    </p>
+                )}
+                {flash.error && (
+                    <p className="rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-xs font-semibold text-red-800 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300">
+                        {flash.error}
+                    </p>
+                )}
+
                 <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     {(
                         [
@@ -111,35 +182,48 @@ export default function OperatorIndex({
                     ))}
                 </section>
 
-                {issues > 0 && (
-                    <section className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs dark:border-amber-800 dark:bg-amber-950/40">
-                        <p className="flex items-center gap-2 font-bold">
-                            <AlertTriangle className="size-4" /> Penyimpanan
-                            perlu diperiksa
-                        </p>
-                        <ul className="mt-2 space-y-1">
-                            <li>
-                                Direktori yatim:{' '}
-                                {storage.orphan_directories.length}
-                            </li>
-                            <li>
-                                Direktori hilang:{' '}
-                                {storage.missing_directories.length}
-                            </li>
-                            <li>
-                                Snapshot tidak lengkap:{' '}
-                                {storage.incomplete_directories.length}
-                            </li>
-                            <li>
-                                Staging lama: {storage.stale_staging.length}
-                            </li>
-                            <li>
-                                Berkas ekspor lama:{' '}
-                                {storage.stale_exports.length}
-                            </li>
-                        </ul>
-                    </section>
-                )}
+                <section className="luncur-card space-y-3 rounded-2xl p-5">
+                    <h2 className="flex items-center gap-2 text-sm font-bold">
+                        {issues > 0 ? (
+                            <AlertTriangle className="size-4 text-amber-600" />
+                        ) : (
+                            <ServerCog className="size-4 text-blue-600" />
+                        )}
+                        Penyimpanan seluruh platform
+                    </h2>
+                    <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                        {categories.map(([label, entries]) => (
+                            <div key={label}>
+                                <dt className="text-muted-foreground text-[10px]">
+                                    {label}
+                                </dt>
+                                <dd
+                                    className={`font-bold ${entries.length > 0 ? 'text-amber-700 dark:text-amber-300' : ''}`}
+                                >
+                                    {entries.length}
+                                </dd>
+                            </div>
+                        ))}
+                    </dl>
+                    <p className="text-muted-foreground text-[11px] leading-4">
+                        Pembersihan platform menghapus artefak yang terbukti
+                        tidak dirujuk dan lebih tua dari satu jam — termasuk
+                        milik akun lain. Snapshot yang dirujuk rilis, ruang
+                        kerja, atau link aktif tidak pernah dihapus, dan tidak
+                        ada revisi yang dihapus karena tidak dirujuk.
+                    </p>
+                    <button
+                        type="button"
+                        disabled={pruning}
+                        onClick={runPlatformPrune}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-800 disabled:opacity-50 dark:border-amber-800 dark:text-amber-300"
+                    >
+                        <RefreshCcw className="size-3.5" />
+                        {pruning
+                            ? 'Membersihkan…'
+                            : 'Bersihkan penyimpanan platform'}
+                    </button>
+                </section>
 
                 <section className="space-y-3">
                     <h2 className="text-sm font-bold">Penangguhan proyek</h2>

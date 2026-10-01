@@ -15,7 +15,7 @@ class ProjectPreviewShareController extends Controller
 
     public function store(Request $request, Project $project): RedirectResponse
     {
-        Gate::authorize('view', $project);
+        Gate::authorize('manageMembers', $project);
 
         $validated = $request->validate([
             'deployment_id' => ['required', 'string', 'ulid'],
@@ -38,7 +38,7 @@ class ProjectPreviewShareController extends Controller
 
     public function destroy(Request $request, Project $project, PreviewShare $share): RedirectResponse
     {
-        Gate::authorize('view', $project);
+        Gate::authorize('manageMembers', $project);
         abort_unless($share->project_id === $project->id, 404);
 
         $this->access->revokeShare($project, $request->user(), $share->id);

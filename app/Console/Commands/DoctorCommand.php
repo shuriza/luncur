@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Models\Deployment;
 use App\Services\StorageMaintenanceService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -35,6 +36,8 @@ class DoctorCommand extends Command
         $this->checkDatabase();
         $this->checkStorage($maintenance);
         $this->checkContentOrigin();
+        $this->checkPlans();
+        $this->checkCustomDomainTarget();
 
         $this->table(['Pemeriksaan', 'Status', 'Keterangan'], $this->rows);
 
@@ -44,6 +47,36 @@ class DoctorCommand extends Command
         }
 
         return $this->failed ? self::FAILURE : self::SUCCESS;
+    }
+
+    private function checkPlans(): void
+    {
+        $missing = array_diff(['starter', 'studio'], array_keys((array) config('luncur.plans', [])));
+        $invalid = collect((array) config('luncur.plans', []))->contains(fn ($plan): bool => ! is_array($plan)
+            || ! isset($plan['label'], $plan['projects'], $plan['storage_bytes'])
+            || ! is_string($plan['label'])
+            || (int) $plan['projects'] < 1
+            || (int) $plan['storage_bytes'] < 1
+        );
+
+        $this->add(
+            'Paket akun',
+            $missing !== [] || $invalid ? 'fail' : 'ok',
+            $missing !== [] ? 'definisi Starter dan Studio harus tersedia' : ($invalid ? 'konfigurasi paket tidak valid' : count((array) config('luncur.plans')).' paket terdaftar; langganan tidak diaktifkan oleh aplikasi'),
+        );
+    }
+
+    private function checkCustomDomainTarget(): void
+    {
+        $target = (string) config('luncur.custom_domain_target', '');
+        $valid = $target !== '' && filter_var($target, FILTER_VALIDATE_IP) === false
+            && preg_match('/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iD', $target) === 1;
+
+        $this->add(
+            'Target CNAME domain kustom',
+            $valid ? 'ok' : 'warn',
+            $valid ? $target.' — DNS target harus benar-benar dirutekan reverse proxy' : 'LUNCUR_CUSTOM_DOMAIN_TARGET kosong/tidak valid; UI tidak menampilkan target DNS',
+        );
     }
 
     private function checkEnvironment(): void
@@ -112,6 +145,19 @@ class DoctorCommand extends Command
             $from === '' || str_ends_with($from, 'example.com') ? 'warn' : 'ok',
             $from === '' ? 'belum diatur' : $from,
         );
+
+        // Email verification is optional, and switching it off is a real
+        // decision with a security consequence: an account that never proves it
+        // owns its address can still manage projects.
+        $required = (bool) config('luncur.require_email_verification');
+
+        $this->add(
+            'Wajib verifikasi email',
+            $required ? 'ok' : 'warn',
+            $required
+                ? 'LUNCUR_REQUIRE_EMAIL_VERIFICATION aktif — akun harus memverifikasi alamatnya sebelum mengelola proyek'
+                : 'LUNCUR_REQUIRE_EMAIL_VERIFICATION nonaktif — akun tanpa alamat terverifikasi tetap dapat mengelola proyek',
+        );
     }
 
     private function checkQueue(): void
@@ -132,20 +178,28 @@ class DoctorCommand extends Command
         }
 
         // Turning the queue on without a worker leaves every upload stuck in
-        // `processing`, so an unwatched queue is worse than no queue.
-        $pending = 0;
+        // `processing`, so an unwatched queue is worse than no queue. The
+        // warning is only earned when something is actually waiting: an enabled
+        // queue with nothing pending is a healthy install, not a problem.
         try {
             $pending = (int) DB::table('jobs')->count();
+            $processing = Deployment::query()
+                ->where('status', Deployment::STATUS_PROCESSING)
+                ->count();
         } catch (Throwable) {
             $this->add('Antrean deployment', 'warn', 'tabel jobs tidak dapat dibaca');
 
             return;
         }
 
+        $waiting = $pending + $processing;
+
         $this->add(
             'Antrean deployment',
-            'warn',
-            "aktif — {$pending} pekerjaan menunggu; jalankan `php artisan queue:work`",
+            $waiting === 0 ? 'ok' : 'warn',
+            $waiting === 0
+                ? 'aktif — tidak ada pekerjaan menunggu'
+                : "aktif — {$pending} pekerjaan menunggu, {$processing} revisi sedang diproses; jalankan `php artisan queue:work`",
         );
     }
 
@@ -158,7 +212,15 @@ class DoctorCommand extends Command
             $pending = count(app('migrator')->getMigrationFiles(database_path('migrations')));
             $ran = (int) DB::table('migrations')->count();
 
-            $this->add('Basis data', 'ok', "{$connection}, {$ran}/{$pending} migrasi dijalankan");
+            // Reporting `ok` while migrations are pending hides a schema that
+            // does not match the code that is running against it.
+            $this->add(
+                'Basis data',
+                $ran < $pending ? 'warn' : 'ok',
+                $ran < $pending
+                    ? "{$connection}, {$ran}/{$pending} migrasi dijalankan — ada migrasi tertunda, jalankan `php artisan migrate`"
+                    : "{$connection}, {$ran}/{$pending} migrasi dijalankan",
+            );
         } catch (Throwable $exception) {
             $this->add('Basis data', 'fail', $exception->getMessage());
         }
@@ -167,7 +229,7 @@ class DoctorCommand extends Command
     private function checkStorage(StorageMaintenanceService $maintenance): void
     {
         $free = $maintenance->freeSpace();
-        $limit = (int) config('luncur.account_storage_bytes', 1073741824);
+        $limit = (int) config('luncur.account_storage_bytes', 10737418240);
 
         $this->add(
             'Kuota per akun',
@@ -185,11 +247,28 @@ class DoctorCommand extends Command
 
         $report = $maintenance->inspect();
 
+        // Every reported category counts here. A missing deployment directory
+        // or a file missing from one is real data loss, so it is a failure;
+        // leftover temporary areas are a warning.
+        $lossy = count($report['missing_directories']) + count($report['incomplete_directories']);
+        $leftovers = count($report['orphan_directories'])
+            + count($report['orphan_project_directories'])
+            + count($report['stale_staging'])
+            + count($report['stale_exports'])
+            + count($report['stale_backups'])
+            + count($report['stale_incoming']);
+
         $this->add(
             'Konsistensi berkas',
-            $report['orphan_directories'] === [] && $report['missing_directories'] === [] ? 'ok' : 'warn',
-            count($report['orphan_directories']).' direktori tanpa baris, '
-                .count($report['missing_directories']).' baris tanpa direktori',
+            $lossy > 0 ? 'fail' : ($leftovers > 0 ? 'warn' : 'ok'),
+            count($report['orphan_directories']).' direktori revisi tanpa baris, '
+                .count($report['orphan_project_directories']).' direktori proyek tanpa baris, '
+                .count($report['missing_directories']).' baris tanpa direktori, '
+                .count($report['incomplete_directories']).' direktori tidak lengkap, '
+                .count($report['stale_staging']).' staging lama, '
+                .count($report['stale_exports']).' ekspor lama, '
+                .count($report['stale_backups']).' cadangan lama, '
+                .count($report['stale_incoming']).' unggahan tertinggal',
         );
     }
 

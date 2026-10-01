@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ActivityEvent;
 use App\Models\Deployment;
 use App\Models\Project;
 use App\Services\ProjectReleaseService;
@@ -11,6 +12,7 @@ use App\Services\StorageMaintenanceService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -89,20 +91,30 @@ class OperatorController extends Controller
     {
         $this->authorizeOperator($request);
 
+        // Recorded before the row disappears: the project id is written while
+        // it still exists, and the foreign key nulls it out with the project.
+        // The identifying fields travel in the details so the entry stays
+        // readable afterwards.
+        ActivityEvent::create([
+            'project_id' => $project->id,
+            'actor_id' => $request->user()?->id,
+            'action' => 'operator_purged',
+            'details' => ['slug' => $project->slug, 'name' => $project->name],
+        ]);
+
         $this->deployments->deleteProjectFiles($project);
         $this->projects->purge($project);
 
         return back()->with('success', 'Proyek dihapus permanen.');
     }
 
+    /**
+     * Operators are an allowlist of account emails, compared case-insensitively
+     * by the `operate` gate: addresses are stored the way the user typed them,
+     * so a differently-cased entry must still match.
+     */
     private function authorizeOperator(Request $request): void
     {
-        $email = $request->user()?->email;
-        $operators = config('luncur.operator_emails', []);
-
-        abort_unless(
-            is_string($email) && is_array($operators) && in_array($email, $operators, true),
-            403,
-        );
+        Gate::authorize('operate');
     }
 }
