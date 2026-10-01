@@ -36,7 +36,16 @@ class OperatorController extends Controller
     public function index(Request $request): Response
     {
         $this->authorizeOperator($request);
+        $auditAction = trim((string) $request->query('audit_action', ''));
+        $auditProject = trim((string) $request->query('audit_project', ''));
 
+        if ($auditAction !== '' && mb_strlen($auditAction) > 50) {
+            $auditAction = '';
+        }
+
+        if ($auditProject !== '' && ! preg_match('/^[0-9A-HJKMNP-TV-Z]{26}$/i', $auditProject)) {
+            $auditProject = '';
+        }
         return Inertia::render('operator/index', [
             'projects' => Project::query()
                 ->with('user:id,name,email')
@@ -72,19 +81,28 @@ class OperatorController extends Controller
                     'projects' => $plan['projects'],
                     'storage_bytes' => $plan['storage_bytes'],
                 ])->values(),
-            'audit' => ActivityEvent::query()
-                ->with(['actor:id,name,email', 'project:id,name,slug'])
-                ->latest('id')
-                ->limit(30)
-                ->get()
-                ->map(fn (ActivityEvent $event): array => [
-                    'id' => $event->id,
-                    'action' => $event->action,
-                    'details' => $event->details,
-                    'actor' => $event->actor?->email,
-                    'project' => $event->project?->name,
-                    'createdAt' => $event->created_at?->toIso8601String(),
-                ])->values(),
+            'audit' => (function () use ($auditAction, $auditProject) {
+                $query = ActivityEvent::query()
+                    ->with(['actor:id,name,email', 'project:id,name,slug'])
+                    ->when($auditAction !== '', fn ($builder) => $builder->where('action', $auditAction))
+                    ->when($auditProject !== '', fn ($builder) => $builder->where('project_id', $auditProject))
+                    ->latest('id');
+
+                return $query->paginate(30, ['*'], 'audit_page')->withQueryString()
+                    ->through(fn (ActivityEvent $event): array => [
+                        'id' => $event->id,
+                        'action' => $event->action,
+                        'details' => $this->redactAuditDetails($event->details),
+                        'actor' => $event->actor?->email,
+                        'project' => $event->project?->name,
+                        'createdAt' => $event->created_at?->toIso8601String(),
+                    ]);
+            })(),
+            'auditFilters' => [
+                'action' => $auditAction,
+                'project' => $auditProject,
+            ],
+            'auditActions' => ActivityEvent::query()->distinct()->orderBy('action')->pluck('action')->values(),
             'storage' => $this->maintenance->inspect(),
             'freeSpace' => $this->maintenance->freeSpace(),
             'queuedJobs' => DB::table('jobs')->count(),
@@ -143,6 +161,21 @@ class OperatorController extends Controller
         $this->projects->purge($project);
 
         return back()->with('success', 'Proyek dihapus permanen.');
+    }
+
+    /** @param array<string, mixed> $details */
+    private function redactAuditDetails(array $details): array
+    {
+        $sensitive = ['token', 'token_hash', 'plaintext', 'password', 'secret', 'credential', 'content'];
+
+        foreach ($details as $key => $value) {
+            $lower = mb_strtolower((string) $key);
+            if (in_array($lower, $sensitive, true) || str_contains($lower, 'token') || str_contains($lower, 'password')) {
+                $details[$key] = '[REDACTED]';
+            }
+        }
+
+        return $details;
     }
 
     /**
