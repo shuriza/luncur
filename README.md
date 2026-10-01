@@ -504,9 +504,12 @@ mengubah dan menerbitkan, dan `admin` juga mengelola anggota serta setelan.
 Pemilik saja yang dapat menghapus proyek atau mengubah slug/nama. Operator
 tidak memperoleh akses ke isi proyek privat.
 
-Tier paket saat ini adalah batas produk, bukan integrasi pembayaran. Lihat
-**Paket akun** untuk batas. Penetapan tier oleh operator belum memiliki API
-pembayaran, webhook, invoice, atau siklus langganan.
+Tier paket saat ini adalah batas produk, bukan integrasi pembayaran. Operator dapat
+menetapkan tier akun dari **Panel operator** melalui route internal
+`PATCH /operator/accounts/{user}/plan`; perubahan dicatat sebagai aktivitas
+`account_plan_changed`. Pengguna tidak dapat mengubah paketnya sendiri. Lihat
+**Paket akun** untuk batas. Integrasi pembayaran, webhook, invoice, dan siklus
+langganan belum tersedia.
 
 ---
 

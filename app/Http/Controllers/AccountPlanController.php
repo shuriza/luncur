@@ -36,9 +36,12 @@ class AccountPlanController extends Controller
         $validated = $request->validate([
             'plan' => ['required', 'string', Rule::in(array_keys((array) config('luncur.plans', [])))],
         ]);
-        $user->forceFill(['plan' => $validated['plan']])->save();
-        $request->session()->flash('success', 'Paket '.$plans->definition($user)['label'].' diterapkan pada akun '.$user->email.'.');
 
-        return back();
+        $changed = $plans->assign($request->user(), $user, $validated['plan']);
+        $message = $changed
+            ? 'Paket '.$plans->definition($user)['label'].' diterapkan pada akun '.$user->email.'.'
+            : 'Paket akun '.$user->email.' tidak berubah.';
+
+        return back()->with('success', $message);
     }
 }

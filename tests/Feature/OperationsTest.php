@@ -1550,6 +1550,44 @@ class OperationsTest extends TestCase
         $this->actingAs($intruder)->get(route('operator.index'))->assertForbidden();
     }
 
+
+    public function test_only_an_operator_can_change_an_account_plan(): void
+    {
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+
+        $owner = User::factory()->create(['plan' => 'starter']);
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+
+        $this->actingAs($owner)
+            ->patch(route('operator.accounts.plan', $owner), ['plan' => 'studio'])
+            ->assertForbidden();
+
+        $this->actingAs($operator)
+            ->patch(route('operator.accounts.plan', $owner), ['plan' => 'studio'])
+            ->assertRedirect()
+            ->assertSessionHas('success');
+
+        $this->assertSame('studio', $owner->fresh()->plan);
+        $this->assertDatabaseHas('activity_events', [
+            'actor_id' => $operator->id,
+            'action' => 'account_plan_changed',
+        ]);
+    }
+
+    public function test_operator_cannot_assign_an_unknown_account_plan(): void
+    {
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+
+        $owner = User::factory()->create(['plan' => 'starter']);
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+
+        $this->actingAs($operator)
+            ->patch(route('operator.accounts.plan', $owner), ['plan' => 'enterprise'])
+            ->assertSessionHasErrors('plan');
+
+        $this->assertSame('starter', $owner->fresh()->plan);
+        $this->assertDatabaseMissing('activity_events', ['action' => 'account_plan_changed']);
+    }
     /**
      * Scoping the owner's view must not scope the operator panel: seeing every
      * tenant's leftovers is the whole point of that surface.

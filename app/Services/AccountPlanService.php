@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\ActivityEvent;
 use App\Models\Project;
 use App\Models\User;
 use Illuminate\Validation\ValidationException;
@@ -50,5 +51,33 @@ class AccountPlanService
                 'membership' => 'Kolaborasi tim tersedia pada paket Studio untuk pemilik proyek.',
             ]);
         }
+    }
+
+    public function assign(User $actor, User $account, string $plan): bool
+    {
+        if (! array_key_exists($plan, (array) config('luncur.plans', []))) {
+            throw ValidationException::withMessages(['plan' => 'Paket akun tidak valid.']);
+        }
+
+        if ($account->plan === $plan) {
+            return false;
+        }
+
+        $previous = $account->plan;
+        $account->forceFill(['plan' => $plan])->save();
+
+        ActivityEvent::create([
+            'project_id' => null,
+            'actor_id' => $actor->id,
+            'action' => 'account_plan_changed',
+            'details' => [
+                'account_id' => $account->id,
+                'email' => $account->email,
+                'from' => $previous,
+                'to' => $plan,
+            ],
+        ]);
+
+        return true;
     }
 }
