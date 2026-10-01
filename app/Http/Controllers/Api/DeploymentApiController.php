@@ -10,6 +10,7 @@ use App\Models\Project;
 use App\Services\ProjectAccessService;
 use App\Services\ProjectReleaseService;
 use App\Services\SiteDeploymentService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -68,7 +69,11 @@ class DeploymentApiController extends Controller
         ];
 
         if ($key !== null) {
-            $this->record($request->user()->id, $key, 'deploy', $fingerprint, $payload, $model->id);
+            $stored = $this->record($request->user()->id, $key, 'deploy', $fingerprint, $payload, $model->id);
+
+            if ($stored !== null) {
+                return response()->json($stored, 200);
+            }
         }
 
         return response()->json($payload, 201);
@@ -78,6 +83,12 @@ class DeploymentApiController extends Controller
     {
         $model = $this->authorize($request, $project, ApiToken::SCOPE_PUBLISH);
 
+        // Suspension stops publication for the same reason it does on the
+        // dashboard (ProjectPolicy::publish): the site is taken down until it
+        // is resumed. Uploads and reads keep working, so the owner can still
+        // prepare the fix that gets it published again.
+        abort_if($model->isSuspended(), 403, 'Website ini sedang ditangguhkan, jadi rilis tidak dapat dipublikasikan.');
+
         $validated = $request->validate([
             'deployment_id' => ['nullable', 'string', 'ulid'],
             'idempotency_key' => ['nullable', 'string', 'max:120'],
@@ -85,6 +96,7 @@ class DeploymentApiController extends Controller
             'configuration' => ['nullable', 'array'],
             'configuration.routing' => ['nullable', 'string', 'in:static,spa'],
             'configuration.not_found' => ['nullable', 'string', 'max:512'],
+            'configuration.redirects' => ['sometimes', 'array', 'list', 'max:50'],
         ]);
 
         $key = $validated['idempotency_key'] ?? null;
@@ -104,15 +116,20 @@ class DeploymentApiController extends Controller
             throw ValidationException::withMessages(['deployment_id' => 'Deployment tidak ditemukan pada proyek ini.']);
         }
 
+        /** @var array{routing?: string|null, not_found?: string|null, redirects?: list<array{from: string, to: string, status: int}>} $configuration */
+        $configuration = $validated['configuration'] ?? [];
+        $current = $model->servingConfiguration();
+
         $release = $this->releases->publish(
             project: $model,
             actor: $request->user(),
             deployment: $deployment,
             configuration: [
-                'routing' => $validated['configuration']['routing'] ?? $model->servingConfiguration()['routing'],
-                'not_found' => array_key_exists('not_found', $validated['configuration'] ?? [])
-                    ? $validated['configuration']['not_found']
-                    : null,
+                'routing' => $configuration['routing'] ?? $current['routing'],
+                'not_found' => array_key_exists('not_found', $configuration)
+                    ? $configuration['not_found']
+                    : $this->inheritedNotFoundDocument($current['not_found'], $deployment),
+                'redirects' => $configuration['redirects'] ?? $current['redirects'],
             ],
             expectedVersion: $validated['base_version'] ?? null,
         );
@@ -125,7 +142,11 @@ class DeploymentApiController extends Controller
         ];
 
         if ($key !== null) {
-            $this->record($request->user()->id, $key, 'publish', $fingerprint, $payload, $model->id);
+            $stored = $this->record($request->user()->id, $key, 'publish', $fingerprint, $payload, $model->id);
+
+            if ($stored !== null) {
+                return response()->json($stored, 200);
+            }
         }
 
         return response()->json($payload, 200);
@@ -166,22 +187,39 @@ class DeploymentApiController extends Controller
     }
 
     /**
-     * Identify the uploaded archive by its contents, not its name.
+     * Identify the uploaded archive by its contents.
      *
-     * The name alone is not enough: a pipeline that re-runs with the same
-     * idempotency key and a *changed* archive of the same name would be served
-     * the previous deployment as a replay, and the pipeline would report
-     * success for bytes that were never stored.
+     * The client filename is not part of the identity: the same bytes sent
+     * again under the same key is the same request whatever the file is
+     * called, and a *changed* archive under the same key is refused as a
+     * collision. The name must not be hashed in — a pipeline that renamed its
+     * artifact between attempts would otherwise be told its own replay was a
+     * different request. The name alone would be wrong in the other direction:
+     * a re-run with the same key and a changed archive of the same name would
+     * be served the previous deployment, reporting success for bytes that were
+     * never stored.
      */
     private function uploadFingerprint(Request $request): string
     {
-        $upload = $request->file('upload');
-        $path = $upload?->getRealPath();
+        $path = $request->file('upload')?->getRealPath();
 
-        return hash('sha256', implode("\0", [
-            (string) $upload?->getClientOriginalName(),
-            is_string($path) && is_file($path) ? (string) hash_file('sha256', $path) : '',
-        ]));
+        return is_string($path) && is_file($path) ? (string) hash_file('sha256', $path) : '';
+    }
+
+    /**
+     * Carry the current 404 document over only if the target revision has it.
+     *
+     * An inherited path is not a client instruction, so a revision that happens
+     * to drop that file should not make publishing fail; it just stops being
+     * the 404 document. Same rule as the dashboard's PublishReleaseRequest.
+     */
+    private function inheritedNotFoundDocument(?string $document, Deployment $deployment): ?string
+    {
+        if ($document === null) {
+            return null;
+        }
+
+        return $deployment->files()->where('path', $document)->exists() ? $document : null;
     }
 
     /**
@@ -209,18 +247,33 @@ class DeploymentApiController extends Controller
     }
 
     /**
+     * Record the idempotency ledger row for a completed operation.
+     *
      * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>|null the stored result when a concurrent
+     *                                   request already recorded this key
      */
-    private function record(int $actorId, string $key, string $action, string $fingerprint, array $payload, string $projectId): void
+    private function record(int $actorId, string $key, string $action, string $fingerprint, array $payload, string $projectId): ?array
     {
-        Operation::create([
-            'project_id' => $projectId,
-            'actor_id' => $actorId,
-            'idempotency_key' => $key,
-            'action' => $action,
-            'fingerprint' => $fingerprint,
-            'status' => Operation::STATUS_SUCCEEDED,
-            'result' => $payload,
-        ]);
+        try {
+            Operation::create([
+                'project_id' => $projectId,
+                'actor_id' => $actorId,
+                'idempotency_key' => $key,
+                'action' => $action,
+                'fingerprint' => $fingerprint,
+                'status' => Operation::STATUS_SUCCEEDED,
+                'result' => $payload,
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            // Two requests can pass the replay check together; the unique index
+            // on (project_id, actor_id, idempotency_key) then refuses the
+            // loser's row. The stored row is this key's answer, so answer with
+            // it: the caller receives the replay it would have got had it
+            // arrived a moment later, never a 500 for a repeated key.
+            return $this->replay($actorId, $projectId, $key, $action, $fingerprint);
+        }
+
+        return null;
     }
 }
