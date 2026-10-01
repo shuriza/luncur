@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\ProjectAccessService;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
@@ -18,7 +19,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $working_deployment_id
  * @property string|null $published_release_id
  * @property int $lock_version
- * @property array{routing: string, not_found: string|null}|null $configuration
+ * @property array{routing: string, not_found: string|null, redirects?: list<array{from: string, to: string, status: int}>}|null $configuration
  * @property Carbon|null $suspended_at
  * @property string|null $suspension_reason
  * @property Carbon|null $deleted_at
@@ -78,6 +79,23 @@ class Project extends Model
         return $this->hasMany(CustomDomain::class);
     }
 
+    /** @return HasMany<ProjectMember, $this> */
+    public function members(): HasMany
+    {
+        return $this->hasMany(ProjectMember::class);
+    }
+
+    public function isMemberOf(User $user): bool
+    {
+        return $this->members()->where('user_id', $user->id)->exists();
+    }
+
+    /** @return HasMany<ProjectInvitation, $this> */
+    public function invitations(): HasMany
+    {
+        return $this->hasMany(ProjectInvitation::class);
+    }
+
     /** @return BelongsTo<Deployment, $this> */
     public function workingDeployment(): BelongsTo
     {
@@ -105,7 +123,7 @@ class Project extends Model
         return $this->isPublished() && ! $this->trashed();
     }
 
-    /** @return array{routing: string, not_found: string|null} */
+    /** @return array{routing: string, not_found: string|null, redirects: list<array{from: string, to: string, status: int}>} */
     public function servingConfiguration(): array
     {
         /*
@@ -121,6 +139,7 @@ class Project extends Model
             return [
                 'routing' => $release->routing(),
                 'not_found' => $release->notFoundDocument(),
+                'redirects' => $release->configuration['redirects'] ?? [],
             ];
         }
 
@@ -133,12 +152,10 @@ class Project extends Model
         return [
             'routing' => $routing === 'spa' ? 'spa' : 'static',
             'not_found' => is_string($notFound) && $notFound !== '' ? $notFound : null,
+            'redirects' => $configuration['redirects'] ?? [],
         ];
     }
 
-    /**
-     * Public address of the working copy. Falls back to the primary slug.
-     */
     /**
      * The address a visitor should use.
      *
@@ -152,6 +169,14 @@ class Project extends Model
         $base = $origin !== '' ? $origin : url('/');
 
         return rtrim($base, '/').'/s/'.$this->slug.'/';
+    }
+
+    /** Preferred verified custom hostname, if one has been attached. */
+    public function customPublicUrl(): ?string
+    {
+        $domain = app(ProjectAccessService::class)->verifiedDomainForProject($this);
+
+        return $domain instanceof CustomDomain ? $domain->originUrl() : null;
     }
 
     public function isOwnedBy(User $user): bool
