@@ -1,5 +1,6 @@
 import { Head, Link, router } from '@inertiajs/react';
 import {
+    Archive,
     ArrowLeft,
     ArrowLeftRight,
     Download,
@@ -8,6 +9,7 @@ import {
     RotateCcw,
 } from 'lucide-react';
 import { useState } from 'react';
+import { download as backupDownload } from '@/actions/App/Http/Controllers/ProjectBackupController';
 
 type ChangeStatus = 'added' | 'modified' | 'removed';
 type Deployment = {
@@ -262,6 +264,21 @@ export default function DeploymentCompare({
                             className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
                         >
                             <Download className="size-3.5" /> Unduh ZIP tujuan
+                        </a>
+                        {/*
+                            The portable backup is a different artefact from the
+                            plain ZIP: it carries the manifest and serving
+                            configuration needed to import the revision as a new
+                            project.
+                        */}
+                        <a
+                            href={backupDownload.url({
+                                project: project.id,
+                                deployment: targetId,
+                            })}
+                            className="hover:bg-muted inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold"
+                        >
+                            <Archive className="size-3.5" /> Unduh cadangan
                         </a>
                     </div>
                     {changes.length === 0 ? (

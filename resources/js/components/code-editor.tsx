@@ -4,6 +4,7 @@ import {
     Annotation,
     Compartment,
     EditorState,
+    Prec,
     Transaction,
 } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
@@ -97,6 +98,81 @@ export default function CodeEditor(props: Props) {
     return <FileEditor key={props.path} {...props} />;
 }
 
+/*
+ * `@codemirror/lang-html` inserts the closing tag when you type the `>` that ends
+ * a start tag, and leaves the cursor in front of it. It then adds the tag name
+ * again when the `>` you type ends an end tag, whatever put that end tag there.
+ * Between the two, every close tag written by hand landed in the document twice:
+ * `<div class="a">hi</div>` became `<div class="a">hi</div></div>`, and a
+ * hand-written page collected a stray tail of close tags. That is silent
+ * corruption in a file editor whose whole point is being edited by hand.
+ *
+ * Both cases are settled here. When the editor has a tag pending in front of the
+ * cursor, typing its `>` takes that tag over, the way a bracket's type-over
+ * works. When the user finished an end tag themselves, the `>` is simply applied
+ * and no tag is added. Anything else is left to the editor.
+ */
+const isHtmlFile = (path: string): boolean => /\.html?$/i.test(path);
+
+// The tag the editor offers is `</name>`, and a name cannot be long, so only a
+// short window before the cursor can hold one. Reading the whole prefix would
+// copy the file on every `>` typed into it.
+const CLOSE_TAG_LOOKBACK = 64;
+
+/*
+ * This has to see the keystroke before the language does. The auto-close claims
+ * exactly the end-tag cases handled here, and CodeMirror stops at the first
+ * handler that claims the input, so at the default precedence this would only
+ * ever run once the auto-close had already declined — the one case that needs no
+ * help. It also has to run before the auto-close inserts the *enclosing* tag,
+ * which it does whenever the end tag you finish belongs to a nested element.
+ */
+const closeTagTypeOver = (path: string) =>
+    Prec.highest(
+        EditorView.inputHandler.of((view, from, to, text, insert) => {
+            // The auto-close only runs for HTML, so only HTML needs the type-over.
+            if (from !== to || text !== '>' || !isHtmlFile(path)) return false;
+
+            const opened = /<\/[A-Za-z][A-Za-z0-9-]*$/.exec(
+                view.state.doc.sliceString(
+                    Math.max(0, from - CLOSE_TAG_LOOKBACK),
+                    from,
+                ),
+            );
+            if (opened === null) return false;
+
+            const pending = `${opened[0]}>`;
+
+            // The offered tag is often left on the next line by the editor's own
+            // indentation, so whitespace between the cursor and that tag still
+            // counts as "right here". Without this, a document typed by hand
+            // ended with the tag the editor offered *and* the one the user wrote.
+            const gap =
+                /^[ \t]*(?:\r?\n[ \t]*)?/.exec(
+                    view.state.doc.sliceString(from, from + CLOSE_TAG_LOOKBACK),
+                )?.[0] ?? '';
+            const ahead = view.state.doc.sliceString(
+                from + gap.length,
+                from + gap.length + pending.length,
+            );
+
+            if (ahead === pending) {
+                view.dispatch({
+                    changes: {
+                        from,
+                        to: from + gap.length + pending.length,
+                        insert: '>',
+                    },
+                    selection: { anchor: from + 1 },
+                });
+            } else {
+                view.dispatch(insert());
+            }
+
+            return true;
+        }),
+    );
+
 function FileEditor({
     path,
     value,
@@ -138,6 +214,9 @@ function FileEditor({
                             },
                         },
                     ]),
+                    // Registered ahead of the language, whose auto-close handler
+                    // would otherwise see the keystroke first.
+                    closeTagTypeOver(path),
                     basicSetup,
                     oneDark,
                     editorTheme,

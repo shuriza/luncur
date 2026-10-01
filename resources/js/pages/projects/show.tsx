@@ -1,6 +1,7 @@
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import {
     ArrowLeft,
+    BarChart3,
     Copy,
     Download,
     ExternalLink,
@@ -8,9 +9,12 @@ import {
     Globe2,
     History,
     Monitor,
+    Plus,
     Rocket,
     Settings,
+    Trash2,
     UploadCloud,
+    UsersRound,
 } from 'lucide-react';
 import {
     FormEvent,
@@ -50,6 +54,14 @@ function notifyFailure(messages: Record<string, string>): void {
     if (message !== undefined) toast.error(message);
 }
 
+type RedirectRule = { from: string; to: string; status: 301 | 302 };
+
+type Configuration = {
+    routing: string;
+    not_found: string | null;
+    redirects?: RedirectRule[];
+};
+
 type Project = {
     id: string;
     name: string;
@@ -66,11 +78,15 @@ type Project = {
         deploymentId: string;
         action: string;
         note: string | null;
-        configuration: { routing: string; not_found: string | null };
+        configuration: Configuration;
         publishedAt: string | null;
     } | null;
-    configuration: { routing: string; not_found: string | null };
+    configuration: Configuration;
     updatedAt: string | null;
+    canManageMembers: boolean;
+    canUpdate: boolean;
+    canPublish: boolean;
+    isOwner: boolean;
 };
 
 type SelectedFile = {
@@ -97,8 +113,38 @@ type ActivityEvent = {
     createdAt: string | null;
 };
 
+type Analytics = {
+    days: number;
+    totalViews: number;
+    daily: Array<{ date: string; views: number }>;
+    topPages: Array<{ path: string; views: number }>;
+};
+
+type TeamMember = {
+    id: number;
+    userId: number;
+    name: string;
+    email: string;
+    role: string;
+};
+type TeamInvitation = {
+    id: string;
+    email: string;
+    role: string;
+    expiresAt: string;
+};
+
 type Props = {
     project: Project;
+    analytics: Analytics;
+    analyticsDays: 7 | 30 | 90;
+    team: {
+        members: TeamMember[];
+        invitations: TeamInvitation[];
+        ownerId: number;
+        currentUserId: number;
+        plan: { label: string; projects: number; storage_bytes: number };
+    };
     files: ExplorerFile[];
     selectedFile: SelectedFile;
     deployments: Paginated<Revision>;
@@ -108,7 +154,14 @@ type Props = {
     readiness: Readiness | null;
 };
 
-type Tab = 'preview' | 'files' | 'history' | 'access' | 'settings';
+type Tab =
+    | 'preview'
+    | 'files'
+    | 'history'
+    | 'analytics'
+    | 'members'
+    | 'access'
+    | 'settings';
 
 const activityLabel: Record<string, string> = {
     project_created: 'Proyek dibuat',
@@ -131,6 +184,9 @@ const activityLabel: Record<string, string> = {
 
 export default function ProjectShow({
     project,
+    analytics,
+    analyticsDays,
+    team,
     files,
     selectedFile,
     deployments,
@@ -140,7 +196,12 @@ export default function ProjectShow({
     readiness,
 }: Props) {
     const { flash, auth, errors } = usePage().props;
-    const [tab, setTab] = useState<Tab>('preview');
+    const [tab, setTab] = useState<Tab>(() =>
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('tab') === 'analytics'
+            ? 'analytics'
+            : 'preview',
+    );
     // Bumped on every accepted editor save, so the editor can drop the local
     // copies it no longer needs.
     const [savedTick, setSavedTick] = useState(0);
@@ -228,8 +289,29 @@ export default function ProjectShow({
     const configure = useForm({
         routing: project.configuration.routing,
         not_found: project.configuration.not_found ?? '',
+        redirects: project.configuration.redirects ?? [],
         base_version: project.lockVersion,
     });
+    const memberInvite = useForm({
+        email: '',
+        role: 'editor' as 'viewer' | 'editor' | 'admin',
+    });
+    const redirectErrors = Object.entries(configure.errors).filter(
+        ([key]) =>
+            key === 'redirects' ||
+            key.startsWith('redirects.') ||
+            key === 'configuration.redirects' ||
+            key.startsWith('configuration.redirects.'),
+    );
+
+    function updateRedirect(index: number, changes: Partial<RedirectRule>) {
+        configure.setData(
+            'redirects',
+            configure.data.redirects.map((rule, ruleIndex) =>
+                ruleIndex === index ? { ...rule, ...changes } : rule,
+            ),
+        );
+    }
 
     useEffect(() => {
         if (flash.success) toast.success(flash.success);
@@ -336,12 +418,24 @@ export default function ProjectShow({
         );
     }
 
-    function saveEditorChanges(changes: Record<string, string>) {
+    function saveEditorChanges(
+        changes: Record<string, { content: string; baseVersion: string }>,
+    ) {
+        const versions = new Set(
+            Object.values(changes).map((draft) => draft.baseVersion),
+        );
+        if (versions.size !== 1 || !versions.has(String(project.lockVersion))) {
+            editorSave.setError(
+                'base_version',
+                'Draft dibuat terhadap revisi yang berbeda atau sudah usang. Muat ulang dan tinjau perbedaan sebelum menyimpan.',
+            );
+            return;
+        }
         editorSave.transform(() => ({
             base_version: project.lockVersion,
-            files: Object.entries(changes).map(([path, content]) => ({
+            files: Object.entries(changes).map(([path, draft]) => ({
                 path,
-                content,
+                content: draft.content,
             })),
         }));
         editorSave.post(`/projects/${project.id}/files/batch-update`, {
@@ -477,10 +571,20 @@ export default function ProjectShow({
 
     const tabs: Array<{ id: Tab; label: string; icon: typeof Monitor }> = [
         { id: 'preview', label: 'Preview', icon: Monitor },
-        { id: 'files', label: 'File & editor', icon: Files },
+        ...(project.canUpdate
+            ? [{ id: 'files' as const, label: 'File & editor', icon: Files }]
+            : []),
         { id: 'history', label: 'Riwayat', icon: History },
-        { id: 'access', label: 'Bagikan', icon: Globe2 },
-        { id: 'settings', label: 'Pengaturan', icon: Settings },
+        { id: 'analytics', label: 'Statistik', icon: BarChart3 },
+        ...(project.canManageMembers
+            ? [{ id: 'members' as const, label: 'Anggota', icon: UsersRound }]
+            : []),
+        ...(project.canManageMembers
+            ? [{ id: 'access' as const, label: 'Bagikan', icon: Globe2 }]
+            : []),
+        ...(project.canUpdate
+            ? [{ id: 'settings' as const, label: 'Pengaturan', icon: Settings }]
+            : []),
     ];
 
     const revisionOptions = deployments.data
@@ -491,6 +595,10 @@ export default function ProjectShow({
                 item.isWorking ? ' · ruang kerja' : ''
             }`,
         }));
+    const peakDailyViews = Math.max(
+        1,
+        ...analytics.daily.map((day) => day.views),
+    );
 
     return (
         <>
@@ -1000,6 +1108,7 @@ export default function ProjectShow({
                             onRestore={restoreRevision}
                             busy={publish.processing}
                             canPublish={!project.isSuspended}
+                            canUpdate={project.canUpdate}
                         />
 
                         <div className="luncur-card rounded-2xl p-4">
@@ -1038,6 +1147,290 @@ export default function ProjectShow({
                                 </ul>
                             )}
                         </div>
+                    </section>
+                )}
+
+                {tab === 'analytics' && (
+                    <section className="space-y-4">
+                        <div className="luncur-card rounded-2xl p-5">
+                            <div className="flex flex-wrap items-start justify-between gap-4">
+                                <div>
+                                    <label
+                                        htmlFor="analytics-days"
+                                        className="text-sm font-bold"
+                                    >
+                                        Rentang statistik
+                                    </label>
+                                    <p className="text-muted-foreground mt-1 text-xs">
+                                        Halaman HTML publik yang berhasil
+                                        dilayani.
+                                    </p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <select
+                                        id="analytics-days"
+                                        aria-label="Rentang statistik"
+                                        value={analyticsDays}
+                                        onChange={(event) =>
+                                            router.get(
+                                                `/projects/${project.id}`,
+                                                {
+                                                    tab: 'analytics',
+                                                    analytics_days:
+                                                        event.target.value,
+                                                },
+                                                {
+                                                    preserveScroll: true,
+                                                    preserveState: true,
+                                                    replace: true,
+                                                },
+                                            )
+                                        }
+                                        className="rounded-lg border px-3 py-2 text-xs font-semibold"
+                                    >
+                                        <option value="7">7 hari</option>
+                                        <option value="30">30 hari</option>
+                                        <option value="90">90 hari</option>
+                                    </select>
+                                    <a
+                                        href={`/projects/${project.id}/analytics.csv?days=${analyticsDays}`}
+                                        className="rounded-lg border px-3 py-2 text-xs font-semibold"
+                                    >
+                                        Unduh CSV
+                                    </a>
+                                </div>
+                            </div>
+
+                            <p className="text-3xl font-extrabold text-blue-600 tabular-nums">
+                                {analytics.totalViews.toLocaleString('id-ID')}
+                                <span className="text-muted-foreground ml-2 text-xs font-semibold">
+                                    tampilan halaman
+                                </span>
+                            </p>
+
+                            <div
+                                role="group"
+                                aria-label={`Grafik kunjungan harian selama ${analytics.days} hari`}
+                                className="mt-6 grid h-36 items-end gap-1"
+                                style={{
+                                    gridTemplateColumns: `repeat(${analytics.days}, minmax(0, 1fr))`,
+                                }}
+                            >
+                                {analytics.daily.map((day) => {
+                                    const height =
+                                        day.views === 0
+                                            ? 2
+                                            : Math.max(
+                                                  8,
+                                                  (day.views / peakDailyViews) *
+                                                      100,
+                                              );
+
+                                    return (
+                                        <div
+                                            key={day.date}
+                                            className="flex h-full min-w-0 flex-col justify-end"
+                                            title={`${new Date(`${day.date}T12:00:00Z`).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', timeZone: 'UTC' })}: ${day.views.toLocaleString('id-ID')} tampilan`}
+                                        >
+                                            <span
+                                                role="img"
+                                                aria-label={`${day.date}: ${day.views.toLocaleString('id-ID')} tampilan`}
+                                                className={`min-h-[2px] w-full rounded-t-sm ${day.views > 0 ? 'bg-blue-500' : 'bg-muted'}`}
+                                                style={{ height: `${height}%` }}
+                                            />
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                            <div className="text-muted-foreground mt-2 flex justify-between text-[10px]">
+                                <span>
+                                    {analytics.daily[0]?.date
+                                        ? new Date(
+                                              `${analytics.daily[0].date}T12:00:00Z`,
+                                          ).toLocaleDateString('id-ID', {
+                                              day: 'numeric',
+                                              month: 'short',
+                                              timeZone: 'UTC',
+                                          })
+                                        : '—'}
+                                </span>
+                                <span>Hari ini</span>
+                            </div>
+                        </div>
+
+                        <div className="luncur-card min-w-0 rounded-2xl p-5">
+                            <h2 className="text-sm font-bold">
+                                Halaman teratas
+                            </h2>
+                            {analytics.topPages.length === 0 ? (
+                                <p className="text-muted-foreground mt-3 text-xs">
+                                    Belum ada kunjungan halaman publik yang
+                                    berhasil selama {analytics.days} hari
+                                    terakhir.
+                                </p>
+                            ) : (
+                                <ol className="mt-3 divide-y">
+                                    {analytics.topPages.map((page, index) => (
+                                        <li
+                                            key={page.path}
+                                            className="flex min-w-0 items-center gap-3 py-2.5 text-xs"
+                                        >
+                                            <span className="text-muted-foreground w-5 shrink-0 text-right tabular-nums">
+                                                {index + 1}
+                                            </span>
+                                            <code className="min-w-0 flex-1 truncate">
+                                                {page.path}
+                                            </code>
+                                            <span className="shrink-0 font-semibold tabular-nums">
+                                                {page.views.toLocaleString(
+                                                    'id-ID',
+                                                )}
+                                            </span>
+                                        </li>
+                                    ))}
+                                </ol>
+                            )}
+                        </div>
+
+                        <p className="text-muted-foreground px-1 text-xs leading-relaxed">
+                            Statistik menghitung respons 200 untuk halaman HTML
+                            pada URL publik saja. File aset, 404, preview,
+                            tautan berbagi, dan URL revisi tidak dihitung. Tidak
+                            ada alamat IP, cookie, referrer, atau data pengenal
+                            pengunjung yang disimpan; satu orang dapat
+                            menghasilkan beberapa tampilan.
+                        </p>
+                    </section>
+                )}
+
+                {tab === 'members' && project.canManageMembers && (
+                    <section className="luncur-card rounded-2xl p-5">
+                        <h2 className="flex items-center gap-2 text-sm font-bold">
+                            <UsersRound className="size-4 text-blue-600" />{' '}
+                            Anggota proyek
+                        </h2>
+                        <p className="text-muted-foreground mt-2 text-xs">
+                            Paket {team.plan.label}: {team.members.length}{' '}
+                            anggota aktif. Undangan hanya berlaku untuk alamat
+                            email terverifikasi yang sama.
+                        </p>
+                        {team.plan.label === 'Studio' ? (
+                            <form
+                                onSubmit={(event) => {
+                                    event.preventDefault();
+                                    memberInvite.post(
+                                        `/projects/${project.id}/members/invitations`,
+                                        {
+                                            preserveScroll: true,
+                                            onSuccess: () =>
+                                                memberInvite.reset('email'),
+                                            onError: notifyFailure,
+                                        },
+                                    );
+                                }}
+                                className="mt-4 grid gap-2 sm:grid-cols-[1fr_auto_auto]"
+                            >
+                                <input
+                                    type="email"
+                                    required
+                                    aria-label="Email kolaborator"
+                                    placeholder="nama@contoh.id"
+                                    value={memberInvite.data.email}
+                                    onChange={(event) =>
+                                        memberInvite.setData(
+                                            'email',
+                                            event.target.value,
+                                        )
+                                    }
+                                    className="rounded-lg border px-3 py-2 text-xs"
+                                />
+                                <select
+                                    aria-label="Peran kolaborator"
+                                    value={memberInvite.data.role}
+                                    onChange={(event) =>
+                                        memberInvite.setData(
+                                            'role',
+                                            event.target.value as
+                                                | 'viewer'
+                                                | 'editor'
+                                                | 'admin',
+                                        )
+                                    }
+                                    className="rounded-lg border px-3 py-2 text-xs"
+                                >
+                                    <option value="viewer">Viewer</option>
+                                    <option value="editor">Editor</option>
+                                    <option value="admin">Admin</option>
+                                </select>
+                                <button
+                                    disabled={memberInvite.processing}
+                                    className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                                >
+                                    Kirim undangan
+                                </button>
+                            </form>
+                        ) : (
+                            <p className="mt-3 rounded-lg bg-blue-50 p-3 text-xs">
+                                Kolaborasi memerlukan paket Studio. Penagihan
+                                otomatis belum dikonfigurasi.
+                            </p>
+                        )}
+                        <ul className="mt-4 divide-y">
+                            {team.members.map((member) => (
+                                <li
+                                    key={member.id}
+                                    className="flex flex-wrap items-center gap-2 py-2 text-xs"
+                                >
+                                    <strong className="min-w-0 flex-1">
+                                        {member.name} · {member.email}
+                                    </strong>
+                                    <span className="rounded-full bg-blue-50 px-2 py-1">
+                                        {member.role}
+                                    </span>
+                                    {team.currentUserId === team.ownerId && (
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                router.delete(
+                                                    `/projects/${project.id}/members/${member.id}`,
+                                                    { preserveScroll: true },
+                                                )
+                                            }
+                                            className="rounded border border-red-300 px-2 py-1 text-red-700"
+                                        >
+                                            Cabut akses
+                                        </button>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                        {team.invitations.length > 0 && (
+                            <ul className="mt-3 divide-y border-t">
+                                {team.invitations.map((invitation) => (
+                                    <li
+                                        key={invitation.id}
+                                        className="flex items-center gap-2 py-2 text-xs"
+                                    >
+                                        <span className="min-w-0 flex-1">
+                                            {invitation.email} ·{' '}
+                                            {invitation.role}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                router.delete(
+                                                    `/projects/${project.id}/members/invitations/${invitation.id}`,
+                                                    { preserveScroll: true },
+                                                )
+                                            }
+                                            className="rounded border px-2 py-1"
+                                        >
+                                            Cabut undangan
+                                        </button>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
                     </section>
                 )}
 
@@ -1197,6 +1590,8 @@ export default function ProjectShow({
                             <p className="text-muted-foreground text-xs">
                                 Pengaturan ini disimpan bersama rilis, sehingga
                                 pemulihan mengembalikan perilaku yang sama.
+                                Menyimpan langsung memublikasikan rilis baru,
+                                bukan menyimpan draf.
                             </p>
                             <div>
                                 <label
@@ -1253,6 +1648,236 @@ export default function ProjectShow({
                                     </p>
                                 )}
                             </div>
+                            <fieldset
+                                className="min-w-0 space-y-3 border-t pt-4"
+                                aria-describedby="redirect-help redirect-count"
+                                disabled={configure.processing}
+                            >
+                                <legend className="px-1 text-sm font-bold">
+                                    Redirect URL
+                                </legend>
+                                <p
+                                    id="redirect-help"
+                                    className="text-muted-foreground text-xs leading-relaxed"
+                                >
+                                    Gunakan path internal seperti /lama ke
+                                    /baru, tanpa domain, query, atau fragmen.
+                                    Pencocokan harus persis; garis miring di
+                                    akhir diabaikan. Redirect dijalankan sebelum
+                                    file, SPA, dan halaman 404. Query pengunjung
+                                    tetap diteruskan.
+                                </p>
+                                {configure.data.redirects.map((rule, index) => (
+                                    <fieldset
+                                        key={index}
+                                        className="min-w-0 rounded-xl border p-3"
+                                    >
+                                        <legend className="px-1 text-xs font-semibold">
+                                            Aturan {index + 1}
+                                        </legend>
+                                        <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                                            {(['from', 'to'] as const).map(
+                                                (field) => {
+                                                    const fieldId =
+                                                        'redirect-' +
+                                                        index +
+                                                        '-' +
+                                                        field;
+                                                    const hasError =
+                                                        redirectErrors.some(
+                                                            ([key]) =>
+                                                                key.endsWith(
+                                                                    'redirects.' +
+                                                                        index +
+                                                                        '.' +
+                                                                        field,
+                                                                ),
+                                                        );
+
+                                                    return (
+                                                        <div
+                                                            key={field}
+                                                            className="min-w-0"
+                                                        >
+                                                            <label
+                                                                htmlFor={
+                                                                    fieldId
+                                                                }
+                                                                className="mb-1.5 block text-xs font-semibold"
+                                                            >
+                                                                {field ===
+                                                                'from'
+                                                                    ? 'Dari path'
+                                                                    : 'Ke path'}
+                                                            </label>
+                                                            <input
+                                                                id={fieldId}
+                                                                value={
+                                                                    rule[field]
+                                                                }
+                                                                onChange={(
+                                                                    event,
+                                                                ) =>
+                                                                    updateRedirect(
+                                                                        index,
+                                                                        {
+                                                                            [field]:
+                                                                                event
+                                                                                    .target
+                                                                                    .value,
+                                                                        },
+                                                                    )
+                                                                }
+                                                                placeholder={
+                                                                    field ===
+                                                                    'from'
+                                                                        ? '/lama'
+                                                                        : '/baru'
+                                                                }
+                                                                required
+                                                                autoCapitalize="none"
+                                                                spellCheck={
+                                                                    false
+                                                                }
+                                                                aria-invalid={
+                                                                    hasError
+                                                                }
+                                                                aria-describedby={
+                                                                    hasError
+                                                                        ? 'redirect-errors'
+                                                                        : undefined
+                                                                }
+                                                                className="w-full min-w-0 rounded-lg border px-3 py-2 font-mono text-sm"
+                                                            />
+                                                        </div>
+                                                    );
+                                                },
+                                            )}
+                                            <div className="min-w-0">
+                                                <label
+                                                    htmlFor={
+                                                        'redirect-' +
+                                                        index +
+                                                        '-status'
+                                                    }
+                                                    className="mb-1.5 block text-xs font-semibold"
+                                                >
+                                                    Status HTTP
+                                                </label>
+                                                <select
+                                                    id={
+                                                        'redirect-' +
+                                                        index +
+                                                        '-status'
+                                                    }
+                                                    value={rule.status}
+                                                    onChange={(event) =>
+                                                        updateRedirect(index, {
+                                                            status:
+                                                                event.target
+                                                                    .value ===
+                                                                '302'
+                                                                    ? 302
+                                                                    : 301,
+                                                        })
+                                                    }
+                                                    className="w-full rounded-lg border px-3 py-2 text-sm"
+                                                >
+                                                    <option value="301">
+                                                        301 — Permanen
+                                                    </option>
+                                                    <option value="302">
+                                                        302 — Sementara
+                                                    </option>
+                                                </select>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    configure.setData(
+                                                        'redirects',
+                                                        configure.data.redirects.filter(
+                                                            (_, ruleIndex) =>
+                                                                ruleIndex !==
+                                                                index,
+                                                        ),
+                                                    )
+                                                }
+                                                aria-label={
+                                                    'Hapus aturan redirect ' +
+                                                    (index + 1)
+                                                }
+                                                className="inline-flex items-center justify-center gap-1.5 self-end rounded-lg border px-3 py-2 text-xs font-semibold"
+                                            >
+                                                <Trash2
+                                                    aria-hidden="true"
+                                                    size={14}
+                                                />
+                                                Hapus aturan
+                                            </button>
+                                        </div>
+                                    </fieldset>
+                                ))}
+                                {redirectErrors.length > 0 && (
+                                    <ul
+                                        id="redirect-errors"
+                                        role="alert"
+                                        className="space-y-1 text-xs text-red-600"
+                                    >
+                                        {redirectErrors.map(
+                                            ([key, message]) => (
+                                                <li key={key}>{message}</li>
+                                            ),
+                                        )}
+                                    </ul>
+                                )}
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <p
+                                        id="redirect-count"
+                                        className="text-muted-foreground text-xs"
+                                        aria-live="polite"
+                                    >
+                                        {configure.data.redirects.length}/50
+                                        aturan
+                                    </p>
+                                    <button
+                                        type="button"
+                                        disabled={
+                                            configure.data.redirects.length >=
+                                            50
+                                        }
+                                        onClick={() =>
+                                            configure.setData('redirects', [
+                                                ...configure.data.redirects,
+                                                {
+                                                    from: '',
+                                                    to: '',
+                                                    status: 301,
+                                                },
+                                            ])
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-50"
+                                    >
+                                        <Plus aria-hidden="true" size={14} />
+                                        Tambah redirect
+                                    </button>
+                                </div>
+                                {configure.data.redirects.length === 0 && (
+                                    <p className="text-muted-foreground text-xs">
+                                        Belum ada redirect. Simpan tanpa aturan
+                                        untuk menghapus semua redirect dari
+                                        rilis.
+                                    </p>
+                                )}
+                            </fieldset>
+                            {configure.errors.base_version && (
+                                <p
+                                    role="alert"
+                                    className="text-xs text-amber-700"
+                                >
+                                    {configure.errors.base_version}
+                                </p>
+                            )}
                             <button
                                 type="submit"
                                 disabled={

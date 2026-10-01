@@ -28,7 +28,7 @@ type Props = {
         content: string | null;
         editable: boolean;
     } | null;
-    onSave: (changes: Record<string, string>) => void;
+    onSave: (changes: Record<string, Draft>) => void;
     processing: boolean;
     errors: Record<string, string>;
     /** Incremented by the parent each time a save is accepted. */
@@ -177,6 +177,12 @@ export default function EditorPanel({
         content: string,
         recoveredBaseVersion: string,
     ) {
+        if (recoveredBaseVersion !== baseVersion) {
+            setStorageError(
+                `Draft ${path} berasal dari revisi ${recoveredBaseVersion}, sedangkan ruang kerja sekarang revisi ${baseVersion}. Muat ulang file terbaru sebelum menggabungkan perubahan secara manual.`,
+            );
+            return;
+        }
         setDrafts((current) => ({
             ...current,
             [path]: { content, baseVersion: recoveredBaseVersion },
@@ -195,15 +201,12 @@ export default function EditorPanel({
 
     function save() {
         if (Object.keys(drafts).length === 0) return;
-        saving.current = true;
-        onSave(
-            Object.fromEntries(
-                Object.entries(drafts).map(([path, draft]) => [
-                    path,
-                    draft.content,
-                ]),
-            ),
+        const versions = new Set(
+            Object.values(drafts).map((draft) => draft.baseVersion),
         );
+        if (versions.size !== 1 || !versions.has(baseVersion)) return;
+        saving.current = true;
+        onSave({ ...drafts });
     }
 
     // The request that resolves the drafts is finished, so the guard may arm
@@ -338,7 +341,7 @@ export default function EditorPanel({
                 <p className="text-xs">
                     {changedPaths.length === 0 ? (
                         <span className="text-muted-foreground">
-                            Tidak ada perubahan belum disimpan.
+                            Tidak ada perubahan yang belum disimpan.
                         </span>
                     ) : (
                         <span className="font-semibold text-amber-700 dark:text-amber-300">
@@ -362,7 +365,14 @@ export default function EditorPanel({
                     <button
                         type="button"
                         onClick={save}
-                        disabled={processing || changedPaths.length === 0}
+                        disabled={
+                            processing ||
+                            changedPaths.length === 0 ||
+                            changedPaths.some(
+                                (path) =>
+                                    drafts[path]?.baseVersion !== baseVersion,
+                            )
+                        }
                         className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
                     >
                         <Save className="size-3.5" />
@@ -379,6 +389,18 @@ export default function EditorPanel({
             {errors.base_version && (
                 <p className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
                     {errors.base_version}
+                </p>
+            )}
+            {changedPaths.some(
+                (path) => drafts[path]?.baseVersion !== baseVersion,
+            ) && (
+                <p
+                    role="alert"
+                    className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+                >
+                    Revisi ruang kerja berubah sejak draft ini dimulai. Simpan
+                    akan ditolak sampai Anda memuat ulang, meninjau perubahan
+                    terbaru, lalu menyalin atau memulihkan draft secara sengaja.
                 </p>
             )}
 

@@ -246,12 +246,20 @@ export default function FileExplorer({
                             </span>
                         </button>
                         {!readOnly && (
-                            <span className="hidden shrink-0 gap-1 group-hover:flex">
+                            /*
+                             * Hidden by opacity, never by `display`, so the row
+                             * actions stay in the tab order and can reveal
+                             * themselves when focused. `group-hover` alone left
+                             * them unreachable on a touch device, which has no
+                             * hover at all, and unreachable by keyboard, because
+                             * a `display: none` button cannot be focused.
+                             */
+                            <span className="flex shrink-0 gap-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
                                 {onRename && (
                                     <button
                                         type="button"
                                         onClick={() => onRename(file)}
-                                        className="text-muted-foreground rounded px-1.5 py-0.5 text-[10px] font-semibold hover:text-blue-700"
+                                        className="text-muted-foreground rounded px-1.5 py-0.5 text-[10px] font-semibold hover:text-blue-700 focus-visible:opacity-100"
                                     >
                                         Ubah nama
                                     </button>
@@ -260,7 +268,7 @@ export default function FileExplorer({
                                     <button
                                         type="button"
                                         onClick={() => onDelete(file)}
-                                        className="text-muted-foreground rounded px-1.5 py-0.5 text-[10px] font-semibold text-red-600 hover:text-red-700"
+                                        className="text-muted-foreground rounded px-1.5 py-0.5 text-[10px] font-semibold text-red-600 hover:text-red-700 focus-visible:opacity-100"
                                     >
                                         Hapus
                                     </button>
