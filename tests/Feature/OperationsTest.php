@@ -1246,12 +1246,14 @@ class OperationsTest extends TestCase
         $operator = User::factory()->create(['email' => 'operator@example.test']);
         $project = $this->makeProject($owner, 'Tilik', 'tilik');
         app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Tilik</h1>'));
-
         $this->actingAs($operator)->get(route('operator.index'))
             ->assertOk()
             ->assertInertia(fn (AssertableInertia $page) => $page
                 ->component('operator/index')
-                ->has('projects', 1));
+                ->has('projects', 1)
+                ->has('accounts')
+                ->has('planOptions')
+                ->has('audit'));
 
         // Storage is per account, so an operator sees only their own usage —
         // being an operator does not widen access to another account's files.

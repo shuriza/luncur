@@ -72,6 +72,19 @@ class OperatorController extends Controller
                     'projects' => $plan['projects'],
                     'storage_bytes' => $plan['storage_bytes'],
                 ])->values(),
+            'audit' => ActivityEvent::query()
+                ->with(['actor:id,name,email', 'project:id,name,slug'])
+                ->latest('id')
+                ->limit(30)
+                ->get()
+                ->map(fn (ActivityEvent $event): array => [
+                    'id' => $event->id,
+                    'action' => $event->action,
+                    'details' => $event->details,
+                    'actor' => $event->actor?->email,
+                    'project' => $event->project?->name,
+                    'createdAt' => $event->created_at?->toIso8601String(),
+                ])->values(),
             'storage' => $this->maintenance->inspect(),
             'freeSpace' => $this->maintenance->freeSpace(),
             'queuedJobs' => DB::table('jobs')->count(),
