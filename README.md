@@ -48,9 +48,9 @@ Halaman depan untuk pengunjung yang belum masuk.
 
 ### Autentikasi
 
-| Masuk                                  | Daftar akun                                       |
-| -------------------------------------- | ------------------------------------------------- |
-| ![Masuk](docs/screenshots/login.png)   | ![Daftar](docs/screenshots/register.png)          |
+| Masuk                                | Daftar akun                              |
+| ------------------------------------ | ---------------------------------------- |
+| ![Masuk](docs/screenshots/login.png) | ![Daftar](docs/screenshots/register.png) |
 
 | Lupa kata sandi                                          |
 | -------------------------------------------------------- |
@@ -64,23 +64,23 @@ Daftar proyek dengan pencarian, filter status, dan kartu ringkasan paket.
 
 ### Ruang kerja proyek
 
-| Pratinjau                                      | File & editor                                     |
-| ---------------------------------------------- | ------------------------------------------------- |
+| Pratinjau                                          | File & editor                                 |
+| -------------------------------------------------- | --------------------------------------------- |
 | ![Pratinjau](docs/screenshots/project-preview.png) | ![Editor](docs/screenshots/project-files.png) |
 
-| Riwayat revisi                                  | Statistik                                       |
-| ----------------------------------------------- | ----------------------------------------------- |
+| Riwayat revisi                                   | Statistik                                            |
+| ------------------------------------------------ | ---------------------------------------------------- |
 | ![Riwayat](docs/screenshots/project-history.png) | ![Statistik](docs/screenshots/project-analytics.png) |
 
-| Pengaturan rilis                                  | Anggota tim                                    |
-| ------------------------------------------------- | ---------------------------------------------- |
+| Pengaturan rilis                                     | Anggota tim                                      |
+| ---------------------------------------------------- | ------------------------------------------------ |
 | ![Pengaturan](docs/screenshots/project-settings.png) | ![Anggota](docs/screenshots/project-members.png) |
 
 ### Bandingkan dan diff revisi
 
-| Bandingkan dua revisi                      | Diff baris demi baris                    |
-| ------------------------------------------ | ---------------------------------------- |
-| ![Bandingkan](docs/screenshots/compare.png) | ![Diff](docs/screenshots/diff.png)       |
+| Bandingkan dua revisi                       | Diff baris demi baris              |
+| ------------------------------------------- | ---------------------------------- |
+| ![Bandingkan](docs/screenshots/compare.png) | ![Diff](docs/screenshots/diff.png) |
 
 ### Website publik
 
@@ -90,23 +90,23 @@ Situs yang sudah dipublikasikan disajikan dari rilis, bukan dari ruang kerja.
 
 ### Penyimpanan, aktivitas, dan sampah
 
-| Penyimpanan                                | Aktivitas                                  |
-| ------------------------------------------ | ------------------------------------------ |
+| Penyimpanan                                  | Aktivitas                                   |
+| -------------------------------------------- | ------------------------------------------- |
 | ![Penyimpanan](docs/screenshots/storage.png) | ![Aktivitas](docs/screenshots/activity.png) |
 
-| Sampah                                  |
-| --------------------------------------- |
-| ![Sampah](docs/screenshots/trash.png)   |
+| Sampah                                |
+| ------------------------------------- |
+| ![Sampah](docs/screenshots/trash.png) |
 
 ### Pengaturan akun
 
-| Paket akun                              | Token API                               |
-| --------------------------------------- | --------------------------------------- |
-| ![Paket](docs/screenshots/plans.png)    | ![Token](docs/screenshots/tokens.png)   |
+| Paket akun                           | Token API                             |
+| ------------------------------------ | ------------------------------------- |
+| ![Paket](docs/screenshots/plans.png) | ![Token](docs/screenshots/tokens.png) |
 
-| Sesi perangkat                                | Profil                                    |
-| --------------------------------------------- | ----------------------------------------- |
-| ![Sesi](docs/screenshots/sessions.png)        | ![Profil](docs/screenshots/profile.png)   |
+| Sesi perangkat                         | Profil                                  |
+| -------------------------------------- | --------------------------------------- |
+| ![Sesi](docs/screenshots/sessions.png) | ![Profil](docs/screenshots/profile.png) |
 
 ### Panel operator
 

@@ -48,7 +48,8 @@ Kontrak yang sudah tersedia:
 
 ## Batch 1 — Hardening data dan lifecycle tenant
 
-**Status:** prioritas berikutnya.
+**Status:** selesai (audit; relasi cascade, purge filesystem, dan orphan report
+sudah ada — tidak ada perubahan kode, coverage test lifecycle dinyatakan cukup).
 
 ### Tujuan
 
@@ -58,14 +59,14 @@ lifecycle yang konsisten ketika project, user, domain, atau deployment dihapus.
 ### Pekerjaan
 
 - Audit foreign key dan soft-delete untuk:
-  - project dan slug reservation;
-  - deployment dan deployment files;
-  - releases;
-  - activity events;
-  - preview shares;
-  - custom domains;
-  - project members dan invitations;
-  - API tokens dan operations.
+    - project dan slug reservation;
+    - deployment dan deployment files;
+    - releases;
+    - activity events;
+    - preview shares;
+    - custom domains;
+    - project members dan invitations;
+    - API tokens dan operations.
 - Pastikan purge user menghapus atau mengarsipkan seluruh artefak yang memang
   menjadi tanggung jawab user.
 - Pastikan event audit global tetap terbaca setelah project dihapus.
@@ -91,7 +92,8 @@ lifecycle yang konsisten ketika project, user, domain, atau deployment dihapus.
 
 ## Batch 2 — Queue observability dan recovery
 
-**Status:** setelah Batch 1.
+**Status:** selesai (audit; heartbeat, reaper, retry, dan polling status API sudah
+tercakup test — tidak ada perubahan kode).
 
 ### Tujuan
 
@@ -105,11 +107,11 @@ isi privat.
   parked upload valid.
 - Tambahkan alasan failure yang stabil untuk consumer API.
 - Tambahkan metrik agregat operator:
-  - processing;
-  - failed;
-  - stale;
-  - waktu tunggu tertua;
-  - retry count.
+    - processing;
+    - failed;
+    - stale;
+    - waktu tunggu tertua;
+    - retry count.
 - Tambahkan batas dan dokumentasi untuk `tries`, `timeout`, `retry_after`, dan
   heartbeat.
 - Pastikan reaper tidak berlomba dengan worker yang masih aktif.
@@ -133,7 +135,8 @@ isi privat.
 
 ## Batch 3 — Activity dan audit yang dapat ditelusuri
 
-**Status:** setelah Batch 1.
+**Status:** selesai (commit `2d60a79`: audit platform dipaginasi, filter
+`audit_action`/`audit_project`, dan redaksi detail sensitif).
 
 ### Tujuan
 
@@ -169,7 +172,8 @@ Menjadikan activity feed berguna untuk diagnosis, bukan sekadar daftar action.
 
 ## Batch 4 — Kontrak API CI v2
 
-**Status:** setelah Batch 2.
+**Status:** selesai (commit `fa8e839`: error envelope JSON stabil untuk
+authentication, validation, dan error tak terduga pada rute `api/*`).
 
 ### Tujuan
 
@@ -180,12 +184,12 @@ Membuat API pipeline lebih jelas untuk client automation dan backward-compatible
 - Tambahkan endpoint metadata deployment yang mengembalikan timestamps dan
   links yang diperlukan pipeline.
 - Standarkan error envelope:
-  - authentication;
-  - authorization;
-  - validation;
-  - stale version;
-  - idempotency collision;
-  - deployment failure.
+    - authentication;
+    - authorization;
+    - validation;
+    - stale version;
+    - idempotency collision;
+    - deployment failure.
 - Dokumentasikan retry policy dan status transition.
 - Tambahkan header/request ID bila observability internal sudah tersedia.
 - Tambahkan contract fixture atau OpenAPI ringan tanpa membuat generator kedua.
@@ -211,7 +215,9 @@ Membuat API pipeline lebih jelas untuk client automation dan backward-compatible
 
 ## Batch 5 — UX revisi dan collaborative editing
 
-**Status:** setelah Batch 1–3.
+**Status:** selesai (polling ringan saat revisi `processing` di halaman project;
+kontrol publish/restore hanya untuk revisi `ready`; pesan konflik base version
+sudah actionable).
 
 ### Tujuan
 
