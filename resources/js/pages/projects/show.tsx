@@ -330,6 +330,18 @@ export default function ProjectShow({
         }
     }, [flash.shareUrl]);
 
+    useEffect(() => {
+        if (!deployments.data.some((item) => item.status === 'processing')) {
+            return;
+        }
+
+        const timer = window.setInterval(() => {
+            router.reload({ only: ['project', 'deployments', 'activity'] });
+        }, 5000);
+
+        return () => window.clearInterval(timer);
+    }, [deployments.data]);
+
     function selectFile(file: ExplorerFile) {
         setTab('files');
         router.get(
