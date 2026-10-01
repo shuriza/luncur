@@ -1499,6 +1499,7 @@ class OperationsTest extends TestCase
         $operator = User::factory()->create(['email' => 'operator@example.test']);
         $project = $this->makeProject($owner, 'Bersih', 'bersih');
         app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Bersih</h1>'));
+        $project->delete();
 
         $this->actingAs($operator)->delete(route('operator.purge', $project))->assertRedirect();
 
@@ -1514,6 +1515,23 @@ class OperationsTest extends TestCase
         $details = json_decode((string) $event->details, true);
         $this->assertSame($project->slug, $details['slug'] ?? null);
         $this->assertSame($project->name, $details['name'] ?? null);
+    }
+
+    public function test_an_operator_cannot_purge_a_live_project(): void
+    {
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+
+        $owner = User::factory()->create();
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+        $project = $this->makeProject($owner, 'Tetap hidup', 'tetap-hidup');
+
+        $this->actingAs($operator)
+            ->delete(route('operator.purge', $project))
+            ->assertRedirect()
+            ->assertSessionHas('error');
+
+        $this->assertDatabaseHas('projects', ['id' => $project->id]);
+        $this->assertDatabaseMissing('activity_events', ['action' => 'operator_purged']);
     }
 
     /**

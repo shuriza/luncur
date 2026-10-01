@@ -91,6 +91,10 @@ class OperatorController extends Controller
     {
         $this->authorizeOperator($request);
 
+        if (! $project->trashed()) {
+            return back()->with('error', 'Pindahkan proyek ke sampah sebelum menghapusnya permanen.');
+        }
+
         // Recorded before the row disappears: the project id is written while
         // it still exists, and the foreign key nulls it out with the project.
         // The identifying fields travel in the details so the entry stays
