@@ -72,6 +72,10 @@ class Subscription extends Model
             return $this->grace_ends_at !== null && $this->grace_ends_at->isFuture();
         }
 
+        if ($this->status === self::STATUS_CANCELED) {
+            return $this->current_period_end !== null && $this->current_period_end->isFuture();
+        }
+
         return false;
     }
 }

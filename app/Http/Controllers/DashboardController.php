@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Deployment;
 use App\Models\Project;
 use App\Services\AccountPlanService;
+use App\Services\EntitlementResolver;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -93,7 +94,11 @@ class DashboardController extends Controller
                 'deployments' => $user->projects()->withCount('deployments')->get()->sum('deployments_count'),
                 'storageBytes' => $this->storageUsage($user->id),
                 'storageLimit' => app(AccountPlanService::class)->storageLimit($user),
-                'plan' => $user->plan,
+                // The key and the label must describe the same plan. The label
+                // already follows the effective entitlement, so the key has to
+                // as well, or an override/subscription would show a key that
+                // disagrees with its own label.
+                'plan' => app(EntitlementResolver::class)->effectivePlanKey($user),
                 'planLabel' => app(AccountPlanService::class)->definition($user)['label'],
                 'projectLimit' => app(AccountPlanService::class)->projectLimit($user),
                 'trashed' => $user->projects()->onlyTrashed()->count(),
