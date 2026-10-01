@@ -2,12 +2,16 @@
 
 namespace Tests\Feature;
 
+use App\Models\CustomDomain;
+use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\Release;
 use App\Models\User;
+use App\Services\ProjectAccessService;
 use App\Services\ProjectReleaseService;
 use App\Services\ProjectService;
 use App\Services\SiteDeploymentService;
+use App\Services\SiteReadinessService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
@@ -814,6 +818,402 @@ class ProjectWorkflowTest extends TestCase
         $this->assertSame('new', File::get(app(SiteDeploymentService::class)->directory($project, $project->fresh()->workingDeployment).'/notes.txt'));
     }
 
+    /**
+     * Root-relative URLs in attributes outside `src|href|action|poster` bypass
+     * the injected <base> and hit the application origin, so they need the same
+     * rewrite. A `content` attribute that is not a refresh directive is prose
+     * and must survive untouched.
+     */
+    public function test_root_relative_urls_are_rewritten_in_refresh_object_and_form_attributes(): void
+    {
+        $user = User::factory()->create();
+        $upload = $this->zipUpload([
+            'index.html' => implode('', [
+                '<meta http-equiv="refresh" content="0;url=/next">',
+                '<meta name="description" content="Tidak ada url di sini">',
+                '<object data="/doc.pdf"></object>',
+                '<button formaction="/submit">Kirim</button>',
+                '<table background="/bg.png"></table>',
+            ]),
+            'next/index.html' => '<h1>Lanjut</h1>',
+            'doc.pdf' => 'dokumen',
+            'submit' => 'tujuan',
+            'bg.png' => 'gambar',
+        ]);
+
+        $this->actingAs($user)->post(route('projects.store'), [
+            'name' => 'Atribut',
+            'slug' => 'atribut',
+            'upload' => $upload,
+        ]);
+
+        $project = Project::query()->where('slug', 'atribut')->firstOrFail();
+        $this->publishWorking($project, $user);
+
+        $page = $this->get('/s/atribut/')->assertOk();
+        $prefix = $this->assetPrefix($page->getContent());
+        $html = $page->getContent();
+
+        $this->assertStringContainsString('content="0;url='.$prefix.'next"', $html);
+        $this->assertStringContainsString('data="'.$prefix.'doc.pdf"', $html);
+        $this->assertStringContainsString('formaction="'.$prefix.'submit"', $html);
+        $this->assertStringContainsString('background="'.$prefix.'bg.png"', $html);
+
+        // Metadata that carries no URL is left alone.
+        $this->assertStringContainsString('content="Tidak ada url di sini"', $html);
+
+        foreach (['next/', 'doc.pdf', 'submit', 'bg.png'] as $path) {
+            $this->get($prefix.$path)->assertOk();
+        }
+    }
+
+    /**
+     * A configured 404 document keeps its status whatever its type is. The
+     * binary branch returned 200, so a JSON error body was indistinguishable
+     * from a real hit.
+     */
+    public function test_a_non_html_not_found_document_is_served_with_404_status(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Notfound json', 'notfound-json');
+        $deployment = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Home</h1>',
+            '404.json' => '{"error":"tidak ditemukan"}',
+        ]));
+
+        app(ProjectReleaseService::class)->publish(
+            project: $project,
+            actor: $owner,
+            deployment: $deployment,
+            configuration: ['routing' => 'static', 'not_found' => '404.json'],
+            expectedVersion: $project->fresh()->lock_version,
+        );
+
+        $this->get('/s/notfound-json/hilang')
+            ->assertNotFound()
+            ->assertHeader('Content-Type', 'application/json; charset=UTF-8');
+
+        // A file the snapshot actually contains is still a plain 200.
+        $this->get('/s/notfound-json/404.json')->assertOk();
+    }
+
+    /**
+     * Suspending a project withdraws its content from the public slug. A share
+     * link is a public URL for the same content, so it must follow.
+     */
+    public function test_a_share_of_a_suspended_project_stops_serving(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Bagikan', 'bagikan-suspended');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<link rel="stylesheet" href="style.css"><h1>Publik</h1>',
+            'style.css' => 'body{color:red}',
+        ]));
+        $this->publishWorking($project, $owner);
+
+        $share = app(ProjectAccessService::class)->share(
+            project: $project,
+            actor: $owner,
+            deploymentId: $project->fresh()->working_deployment_id,
+            label: null,
+            ttlDays: null,
+        );
+
+        $token = $share['token'];
+        $this->get('/sh/'.$token.'/index.html')->assertOk();
+        $this->get('/sh/'.$token.'/style.css')->assertOk();
+
+        app(ProjectReleaseService::class)->suspend($project->fresh(), $owner, 'Uji penangguhan');
+
+        $this->get('/s/bagikan-suspended/')->assertNotFound();
+        $this->get('/sh/'.$token.'/index.html')->assertNotFound();
+        $this->get('/sh/'.$token.'/style.css')->assertNotFound();
+    }
+
+    /**
+     * A share is allowed to pin a revision that was never published: it is a
+     * read-only preview, not a release.
+     */
+    public function test_a_share_of_an_unpublished_draft_still_serves(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Draf', 'draf-share');
+        $draft = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Draf saja</h1>'));
+
+        $share = app(ProjectAccessService::class)->share(
+            project: $project,
+            actor: $owner,
+            deploymentId: $draft->id,
+            label: 'Draf',
+            ttlDays: 7,
+        );
+
+        $this->get('/sh/'.$share['token'].'/index.html')->assertOk()->assertSee('Draf saja');
+    }
+
+    /**
+     * A pinned revision is served under the rules captured with it.
+     *
+     * Reading the project's current configuration instead meant a share of an
+     * old static revision started answering extension-less paths with the SPA
+     * shell as soon as the project was reconfigured, so the same link showed
+     * different content than the revision it points at.
+     */
+    public function test_a_pinned_revision_keeps_the_configuration_it_was_released_with(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Pin', 'pin');
+        $static = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Statis</h1>',
+            'halaman.html' => '<h1>Halaman</h1>',
+        ]));
+        $this->publishConfiguration($project, $owner, $static, ['routing' => 'static', 'not_found' => null]);
+
+        $share = app(ProjectAccessService::class)->share(
+            project: $project,
+            actor: $owner,
+            deploymentId: $static->id,
+            label: 'Rilis lama',
+            ttlDays: 7,
+        );
+
+        // Under static routing an unknown extension-less path is a 404.
+        $this->get('/sh/'.$share['token'].'/tidak-ada')->assertNotFound();
+
+        // A newer revision is published as a SPA, so the project's current
+        // configuration is no longer the one the pinned revision was served
+        // with.
+        $spa = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Shell</h1>'));
+        $this->publishConfiguration($project, $owner, $spa, ['routing' => 'spa', 'not_found' => null]);
+
+        // The pinned revision still serves under the rules it was released with,
+        // while the live site has moved on.
+        $this->get('/sh/'.$share['token'].'/tidak-ada')->assertNotFound();
+        $this->get('/s/pin/tidak-ada')->assertOk()->assertSee('Shell');
+    }
+
+    /**
+     * A versioned asset URL is absolute when content lives on its own origin,
+     * exactly like the published `/s/{slug}/` document.
+     */
+    public function test_the_versioned_url_rewrites_assets_to_the_configured_content_origin(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Origin', 'origin');
+        $deployment = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<link rel="stylesheet" href="/assets/site.css"><h1>Origin</h1>',
+            'assets/site.css' => 'body{color:red}',
+        ]));
+        $this->publishWorking($project, $owner);
+
+        config(['luncur.content_origin' => 'https://konten.luncur.test']);
+        $prefix = 'https://konten.luncur.test/v/'.$project->id.'/'.$deployment->id.'/';
+
+        $page = $this->actingAs($owner)
+            ->get('/v/'.$project->id.'/'.$deployment->id.'/index.html')
+            ->assertOk();
+
+        $this->assertStringContainsString('href="'.$prefix.'assets/site.css"', $page->getContent());
+        $this->assertStringContainsString('<base href="'.$prefix.'">', $page->getContent());
+    }
+
+    /**
+     * A name that only differs in case is a collision, not a replacement: on a
+     * case-insensitive filesystem the two names are one file, so the first
+     * asset's bytes would be lost without a word.
+     */
+    public function test_an_asset_upload_cannot_overwrite_a_case_variant_of_an_existing_file(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Aset', 'aset-case');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Home</h1>'));
+
+        $this->actingAs($owner)->post(route('files.assets', $project), [
+            'base_version' => $this->version($project),
+            'directory' => '',
+            'assets' => [$this->fileUpload('logo.png', 'awal')],
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->actingAs($owner)->post(route('files.assets', $project), [
+            'base_version' => $this->version($project),
+            'directory' => '',
+            'assets' => [$this->fileUpload('Logo.png', 'pengganti')],
+        ])->assertSessionHasErrors('assets');
+
+        $project->refresh();
+        $working = $project->workingDeployment;
+        $this->assertSame(['index.html', 'logo.png'], $working->files->pluck('path')->sort()->values()->all());
+        $this->assertSame(
+            'awal',
+            File::get(app(SiteDeploymentService::class)->directory($project, $working).'/logo.png'),
+        );
+    }
+
+    /**
+     * The same rule holds inside one request: two case variants are one file on
+     * a case-insensitive filesystem, so neither may be written.
+     */
+    public function test_two_case_variant_assets_in_one_request_are_rejected(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Aset ganda', 'aset-ganda');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Home</h1>'));
+
+        $this->actingAs($owner)->post(route('files.assets', $project), [
+            'base_version' => $this->version($project),
+            'directory' => 'images',
+            'assets' => [
+                $this->fileUpload('banner.png', 'pertama'),
+                $this->fileUpload('Banner.png', 'kedua'),
+            ],
+        ])->assertSessionHasErrors('assets');
+
+        $project->refresh();
+        $this->assertSame(1, $project->deployments()->count());
+        $this->assertNull($project->workingDeployment->files->firstWhere('path', 'images/banner.png'));
+    }
+
+    /**
+     * Two uploads cannot share one target path: the second write would discard
+     * the first while the flash message still reported both as saved.
+     */
+    public function test_two_assets_with_the_same_target_path_in_one_request_are_rejected(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Duplikat', 'duplikat-aset');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Home</h1>'));
+
+        $this->actingAs($owner)->post(route('files.assets', $project), [
+            'base_version' => $this->version($project),
+            'directory' => 'images',
+            'assets' => [
+                $this->fileUpload('logo.png', 'pertama'),
+                $this->fileUpload('logo.png', 'kedua'),
+            ],
+        ])->assertSessionHasErrors('assets');
+
+        $project->refresh();
+        $this->assertSame(1, $project->deployments()->count());
+        $this->assertNull($project->workingDeployment->files->firstWhere('path', 'images/logo.png'));
+    }
+
+    /**
+     * The batch endpoints carry the same per-file ceiling as the create path, so
+     * an oversized body is refused by validation.
+     */
+    public function test_batch_endpoints_reject_content_over_the_edit_limit(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Besar batch', 'besar-batch');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Home</h1>'));
+        $oversized = str_repeat('x', SiteDeploymentService::MAX_EDIT_BYTES + 1);
+
+        $this->actingAs($owner)->post(route('files.batch-update', $project), [
+            'base_version' => $this->version($project),
+            'files' => [['path' => 'index.html', 'content' => $oversized]],
+        ])->assertSessionHasErrors('files.0.content');
+
+        $this->actingAs($owner)->post(route('files.batch', $project), [
+            'base_version' => $this->version($project),
+            'operations' => [['type' => 'create', 'path' => 'besar.txt', 'content' => $oversized]],
+        ])->assertSessionHasErrors('operations.0.content');
+
+        $project->refresh();
+        $this->assertSame(1, $project->deployments()->count());
+    }
+
+    /**
+     * A partial restore is a merge, so it obeys the same path rules as every
+     * other mutation: an absolute path is refused instead of being trimmed into
+     * a relative one, and a case variant of an existing path is a collision.
+     */
+    public function test_a_partial_restore_rejects_an_absolute_path_and_a_case_variant_target(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Pulih sebagian', 'pulih-sebagian');
+        $service = app(SiteDeploymentService::class);
+        $old = $service->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Lama</h1>',
+            'logo.png' => 'versi lama',
+        ]));
+        $service->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Lama</h1>',
+            'Logo.png' => 'versi baru',
+        ]));
+
+        $this->actingAs($owner)->post(route('deployments.restore', [$project, $old]), [
+            'paths' => ['/logo.png'],
+            'base_version' => $this->version($project),
+        ])->assertSessionHasErrors('restore');
+
+        $this->actingAs($owner)->post(route('deployments.restore', [$project, $old]), [
+            'paths' => ['logo.png'],
+            'base_version' => $this->version($project),
+        ])->assertSessionHasErrors('restore');
+
+        $project->refresh();
+        $working = $project->workingDeployment;
+        $this->assertSame(2, $project->deployments()->count());
+        $this->assertSame(['Logo.png', 'index.html'], $working->files->pluck('path')->sort()->values()->all());
+        $this->assertSame('versi baru', File::get($service->directory($project, $working).'/Logo.png'));
+    }
+
+    /**
+     * A query string or fragment is not part of the file path, so a cache-busted
+     * or anchored link to an existing file is not a missing reference.
+     */
+    public function test_readiness_ignores_query_strings_and_fragments_when_resolving_references(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Rujukan', 'rujukan');
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => implode('', [
+                '<link rel="stylesheet" href="style.css?v=3">',
+                '<a href="about.html#top">Tentang</a>',
+                '<link rel="preload" href="assets/same.png#x" as="image">',
+                '<a href="#top">Atas</a>',
+            ]),
+            'style.css' => 'body{color:red}',
+            'about.html' => '<h1 id="top">Tentang</h1>',
+            'assets/same.png' => 'png',
+        ]));
+
+        $report = app(SiteReadinessService::class)->report($project->fresh()->workingDeployment);
+
+        $this->assertSame([], $report['warnings']);
+        $this->assertTrue($report['ready']);
+    }
+
+    /**
+     * A custom domain only ever reaches `pending` and `verified`: nothing
+     * assigns any other state and no certificate timestamp is written. The
+     * model used to advertise `failed`/`active`, which the API shipped to a UI
+     * that rendered badges for states that cannot occur.
+     */
+    public function test_the_custom_domain_contract_only_exposes_reachable_states(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Domain kontrak', 'domain-kontrak');
+        $domains = app(ProjectAccessService::class);
+
+        $domain = $domains->addDomain($project, $owner, 'kontrak.test');
+        $this->assertSame(CustomDomain::STATUS_PENDING, $domain->status);
+        $this->assertNull($domains->resolveHost('kontrak.test'));
+
+        $verified = $domains->verifyDomain($project, $owner, $domain->id, [$domain->verificationRecord()['value']]);
+        $this->assertSame(CustomDomain::STATUS_VERIFIED, $verified->status);
+        $this->assertTrue($verified->isServed());
+
+        app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Domain</h1>'));
+        $this->publishWorking($project, $owner);
+        $this->assertNotNull($domains->resolveHost('kontrak.test'));
+
+        $this->assertFalse(defined(CustomDomain::class.'::STATUS_FAILED'));
+        $this->assertFalse(defined(CustomDomain::class.'::STATUS_ACTIVE'));
+        $this->assertFalse(method_exists(CustomDomain::class, 'isActive'));
+        $this->assertArrayNotHasKey('certificate_issued_at', $domain->getCasts());
+    }
+
     private function htmlUpload(string $contents): UploadedFile
     {
         $path = tempnam(sys_get_temp_dir(), 'luncur-html-');
@@ -821,6 +1221,15 @@ class ProjectWorkflowTest extends TestCase
         $this->temporaryFiles[] = $path;
 
         return new UploadedFile($path, 'index.html', 'text/html', UPLOAD_ERR_OK, true);
+    }
+
+    private function fileUpload(string $name, string $contents): UploadedFile
+    {
+        $path = tempnam(sys_get_temp_dir(), 'luncur-asset-');
+        file_put_contents($path, $contents);
+        $this->temporaryFiles[] = $path;
+
+        return new UploadedFile($path, $name, 'application/octet-stream', UPLOAD_ERR_OK, true);
     }
 
     /** @param array<string, string> $files */
@@ -848,6 +1257,20 @@ class ProjectWorkflowTest extends TestCase
     private function version(Project $project): int
     {
         return $project->fresh()->lock_version;
+    }
+
+    /**
+     * @param  array{routing: string, not_found: string|null}  $configuration
+     */
+    private function publishConfiguration(Project $project, User $actor, Deployment $deployment, array $configuration): Release
+    {
+        return app(ProjectReleaseService::class)->publish(
+            project: $project->refresh(),
+            actor: $actor,
+            deployment: $deployment,
+            configuration: $configuration,
+            expectedVersion: $project->lock_version,
+        );
     }
 
     /**

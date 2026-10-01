@@ -116,6 +116,10 @@ return [
 
     'limiters' => [
         'login' => 'login',
+        /* @chisel-registration */
+        'register' => 'register',
+        /* @end-chisel-registration */
+        'password-email' => 'password-email',
         /* @chisel-2fa */
         'two-factor' => 'two-factor',
         /* @end-chisel-2fa */

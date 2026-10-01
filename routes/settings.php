@@ -13,7 +13,11 @@ Route::middleware(['auth'])->group(function () {
     Route::redirect('settings', '/settings/profile');
 
     Route::get('settings/profile', [ProfileController::class, 'edit'])->name('profile.edit');
-    Route::patch('settings/profile', [ProfileController::class, 'update'])->name('profile.update');
+    // Changing the address re-triggers verification mail, so this endpoint can
+    // be used to post mail to arbitrary addresses if it is not limited.
+    Route::patch('settings/profile', [ProfileController::class, 'update'])
+        ->middleware('throttle:10,1')
+        ->name('profile.update');
 });
 
 Route::middleware(['auth', 'verified'])->group(function () {
@@ -36,7 +40,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::delete('settings/sessions/{session}', [SessionController::class, 'destroy'])->name('sessions.destroy');
 
     Route::get('settings/tokens', [ApiTokenController::class, 'index'])->name('tokens.index');
-    Route::post('settings/tokens', [ApiTokenController::class, 'store'])->name('tokens.store');
+    Route::post('settings/tokens', [ApiTokenController::class, 'store'])
+        ->middleware('throttle:10,1')
+        ->name('tokens.store');
     Route::delete('settings/tokens/{token}', [ApiTokenController::class, 'destroy'])->name('tokens.destroy');
 });
 

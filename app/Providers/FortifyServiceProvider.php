@@ -10,6 +10,7 @@ use App\Actions\Fortify\ResetUserPassword;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password;
@@ -35,6 +36,7 @@ class FortifyServiceProvider extends ServiceProvider
         $this->configureActions();
         $this->configureViews();
         $this->configureRateLimiting();
+        $this->configureRouteThrottling();
     }
 
     /**
@@ -106,6 +108,19 @@ class FortifyServiceProvider extends ServiceProvider
             return Limit::perMinute(5)->by($throttleKey);
         });
 
+        /* @chisel-registration */
+        // An account is created by one request, so the budget is counted per
+        // address rather than per submitted email: a flood of addresses from
+        // one host is exactly what this has to stop.
+        RateLimiter::for('register', function (Request $request) {
+            return Limit::perHour(5)->by($request->ip());
+        });
+        /* @end-chisel-registration */
+
+        RateLimiter::for('password-email', function (Request $request) {
+            return Limit::perMinute(6)->by($request->ip());
+        });
+
         /* @chisel-passkeys */
         RateLimiter::for('passkeys', function (Request $request) {
             return Limit::perMinute(10)->by(
@@ -113,5 +128,33 @@ class FortifyServiceProvider extends ServiceProvider
             );
         });
         /* @end-chisel-passkeys */
+    }
+
+    /**
+     * Throttle the Fortify endpoints Fortify itself leaves unthrottled.
+     *
+     * Fortify only reads `limiters.login`, `limiters.two-factor`,
+     * `limiters.passkeys` and `limiters.verification` while registering its
+     * routes, so registration and the reset-link request have to be given
+     * their middleware here. The routes are looked up once the application has
+     * booted, which is also when a cached route file has been loaded.
+     */
+    private function configureRouteThrottling(): void
+    {
+        $this->app->booted(function (): void {
+            $routes = Route::getRoutes();
+
+            // The routing provider rebuilds the name lookup in a later booted
+            // callback, so do it here before asking for a route by name.
+            $routes->refreshNameLookups();
+
+            foreach (['register.store' => 'register', 'password.email' => 'password-email'] as $name => $key) {
+                $limiter = config("fortify.limiters.{$key}");
+
+                if (is_string($limiter) && $limiter !== '') {
+                    $routes->getByName($name)?->middleware('throttle:'.$limiter);
+                }
+            }
+        });
     }
 }

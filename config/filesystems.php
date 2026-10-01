@@ -33,7 +33,15 @@ return [
         'local' => [
             'driver' => 'local',
             'root' => storage_path('app/private'),
-            'serve' => true,
+            /*
+             * This disk holds every tenant's snapshots, backups, staging
+             * directories and parked uploads, and nothing reads it over HTTP:
+             * the application streams content through its own controllers,
+             * which apply the ownership and revision rules. Leaving the
+             * framework's signed-URL route enabled would add a second, weaker
+             * way to reach the same bytes for no benefit.
+             */
+            'serve' => false,
             'throw' => false,
             'report' => false,
         ],

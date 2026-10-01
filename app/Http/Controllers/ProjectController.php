@@ -8,8 +8,12 @@ use App\Models\ActivityEvent;
 use App\Models\Deployment;
 use App\Models\DeploymentFile;
 use App\Models\Project;
+use App\Models\ProjectInvitation;
+use App\Models\ProjectMember;
 use App\Models\Release;
+use App\Services\AccountPlanService;
 use App\Services\ProjectService;
+use App\Services\ProjectTrafficService;
 use App\Services\SiteDeploymentService;
 use App\Services\SiteReadinessService;
 use Illuminate\Http\RedirectResponse;
@@ -18,6 +22,7 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Gate;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ProjectController extends Controller
 {
@@ -25,6 +30,7 @@ class ProjectController extends Controller
         private SiteDeploymentService $deployments,
         private ProjectService $projects,
         private SiteReadinessService $readiness,
+        private ProjectTrafficService $traffic,
     ) {}
 
     public function store(StoreProjectRequest $request): RedirectResponse
@@ -47,6 +53,10 @@ class ProjectController extends Controller
             );
         } catch (\Throwable $exception) {
             $this->deployments->deleteProjectFiles($project);
+            // The project never became visible, so its creation must not stay in
+            // the activity feed: the row would survive the purge as a
+            // project-less event and report a website the user never got.
+            ActivityEvent::query()->where('project_id', $project->id)->delete();
             $this->projects->purge($project);
             throw $exception;
         }
@@ -73,9 +83,16 @@ class ProjectController extends Controller
         if ($selectedFile?->editable && $working !== null) {
             $absolute = $this->deployments->directory($project, $working)
                 .DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $selectedFile->path);
-            $content = File::get($absolute);
+
+            // Database and disk can drift apart — a snapshot file removed out
+            // of band is exactly what the storage audit reports. The editor
+            // degrades to empty instead of taking the whole page down.
+            $content = File::exists($absolute) ? File::get($absolute) : null;
         }
 
+        $analyticsDays = in_array((int) $request->query('analytics_days'), [7, 30, 90], true)
+            ? (int) $request->query('analytics_days')
+            : ProjectTrafficService::WINDOW_DAYS;
         $historyPage = max(1, (int) $request->query('history_page', 1));
         $deployments = $project->deployments()
             ->with('actor:id,name')
@@ -98,7 +115,36 @@ class ProjectController extends Controller
                 'publishedRelease' => $this->releaseSummary($project->publishedRelease),
                 'configuration' => $project->servingConfiguration(),
                 'updatedAt' => $project->updated_at?->toIso8601String(),
+                'canManageMembers' => Gate::allows('manageMembers', $project),
+                'canUpdate' => Gate::allows('update', $project),
+                'canPublish' => Gate::allows('publish', $project),
+                'isOwner' => $project->user_id === $request->user()->id,
+                'canManageSettings' => Gate::allows('manageSettings', $project),
             ],
+            'team' => [
+                'members' => $project->members()->with('user:id,name,email')->orderBy('created_at')->get()->map(fn (ProjectMember $member): array => [
+                    'id' => $member->id,
+                    'userId' => $member->user_id,
+                    'name' => $member->user->name,
+                    'email' => $member->user->email,
+                    'role' => $member->role,
+                ])->values(),
+                'invitations' => Gate::allows('manageMembers', $project)
+                    ? $project->invitations()->whereNull('accepted_at')->whereNull('revoked_at')->where('expires_at', '>', now())->get()->map(fn (ProjectInvitation $invitation): array => [
+                        'id' => $invitation->id,
+                        'email' => $invitation->email,
+                        'role' => $invitation->role,
+                        'expiresAt' => $invitation->expires_at->toIso8601String(),
+                    ])->values()
+                    : [],
+                'ownerId' => $project->user_id,
+                'currentUserId' => $request->user()->id,
+                'plan' => app(AccountPlanService::class)->definition($project->user),
+            ],
+            'analytics' => $project->user_id === $request->user()->id
+                ? $this->traffic->summary($project, $analyticsDays)
+                : $this->emptyAnalytics($analyticsDays),
+            'analyticsDays' => $analyticsDays,
             'files' => $working?->files->map(fn (DeploymentFile $file): array => [
                 'id' => $file->id,
                 'path' => $file->path,
@@ -121,6 +167,9 @@ class ProjectController extends Controller
                 'totalSize' => $deployment->total_size,
                 'status' => $deployment->status,
                 'failureReason' => $deployment->failure_reason,
+
+                'heartbeatAt' => $deployment->heartbeat_at?->toIso8601String(),
+                'ageSeconds' => max(0, (int) $deployment->created_at?->diffInSeconds(now())),
                 'publishedAt' => $deployment->published_at->toIso8601String(),
                 'actor' => $deployment->actor?->name,
                 'isWorking' => $deployment->id === $project->working_deployment_id,
@@ -160,7 +209,11 @@ class ProjectController extends Controller
                     'id' => $domain->id,
                     'host' => $domain->host,
                     'status' => $domain->status,
-                    'verificationRecord' => $domain->verificationRecord(),
+                    'verificationRecord' => Gate::allows('manageSettings', $project)
+                        ? $domain->safeVerificationRecord()
+                        : ['type' => 'TXT', 'name' => '_luncur-verification.'.$domain->host, 'value' => null],
+                    'originUrl' => $domain->originUrl(),
+                    'cnameTarget' => config('luncur.custom_domain_target') ?: null,
                     'verifiedAt' => $domain->verified_at?->toIso8601String(),
                     'lastError' => $domain->last_error,
                 ]),
@@ -168,18 +221,48 @@ class ProjectController extends Controller
         ]);
     }
 
+    public function downloadAnalytics(Request $request, Project $project): StreamedResponse
+    {
+        Gate::authorize('view', $project);
+        abort_unless($project->user_id === $request->user()->id, 403);
+        $days = $request->integer('days', ProjectTrafficService::WINDOW_DAYS);
+        abort_unless(in_array($days, [7, 30, 90], true), 422);
+        $rows = $this->traffic->exportRows($project, $days);
+        $filename = $project->slug.'-analytics-'.$days.'d.csv';
+
+        return response()->streamDownload(static function () use ($rows): void {
+            $output = fopen('php://output', 'wb');
+            if ($output === false) {
+                return;
+            }
+            fwrite($output, "\xEF\xBB\xBF");
+            fputcsv($output, ['Tanggal UTC', 'Path', 'Tampilan'], ',', '"', '\\');
+            foreach ($rows as $row) {
+                fputcsv($output, [$row['day'], $row['path'], $row['views']], ',', '"', '\\');
+            }
+            fclose($output);
+        }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
     public function update(UpdateProjectRequest $request, Project $project): RedirectResponse
     {
-        Gate::authorize('update', $project);
+        Gate::authorize('manageSettings', $project);
         $validated = $request->validated();
 
-        if (array_key_exists('slug', $validated) && $validated['slug'] !== $project->slug) {
-            $this->projects->rename($project, $validated['slug'], $request->expectedVersion());
-            $project->refresh();
-        }
+        // Only what the form actually changed is sent, so re-submitting an
+        // untouched field never consumes a version bump.
+        $slug = $validated['slug'] ?? null;
+        $name = $validated['name'] ?? null;
+        $slug = is_string($slug) && $slug !== $project->slug ? $slug : null;
+        $name = is_string($name) && $name !== $project->name ? $name : null;
 
-        if (array_key_exists('name', $validated) && $validated['name'] !== $project->name) {
-            $project->update(['name' => $validated['name']]);
+        if ($slug !== null || $name !== null) {
+            $project = $this->projects->updateIdentity(
+                $project,
+                $slug,
+                $name,
+                $request->expectedVersion(),
+            );
         }
 
         return redirect()->route('projects.show', $project)->with('success', 'Pengaturan proyek disimpan.');
@@ -215,6 +298,14 @@ class ProjectController extends Controller
     {
         Gate::authorize('forceDelete', $project);
 
+        // Deletion is two-stage: trash first, then purge. The route binds with
+        // trashed records so the trash page can empty itself, which also makes
+        // a live project bindable — reaching here with one is a mistake, not a
+        // request to destroy it outright.
+        if (! $project->trashed()) {
+            return back()->with('error', 'Pindahkan proyek ke sampah sebelum menghapusnya permanen.');
+        }
+
         $this->deployments->deleteProjectFiles($project);
         $this->projects->purge($project);
 
@@ -223,7 +314,7 @@ class ProjectController extends Controller
 
     public function duplicate(Request $request, Project $project): RedirectResponse
     {
-        Gate::authorize('view', $project);
+        Gate::authorize('update', $project);
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:100'],
@@ -253,6 +344,21 @@ class ProjectController extends Controller
             'configuration' => $release->configuration,
             'publishedAt' => $release->created_at?->toIso8601String(),
         ];
+    }
+
+    /** @return array{days: int, totalViews: int, daily: list<array{date: string, views: int}>, topPages: list<array{path: string, views: int}>} */
+    private function emptyAnalytics(int $days): array
+    {
+        $today = now('UTC')->startOfDay();
+        $daily = [];
+        for ($offset = 0; $offset < $days; $offset++) {
+            $daily[] = [
+                'date' => $today->copy()->subDays($days - 1 - $offset)->toDateString(),
+                'views' => 0,
+            ];
+        }
+
+        return ['days' => $days, 'totalViews' => 0, 'daily' => $daily, 'topPages' => []];
     }
 
     private function selectedFile(Request $request, ?Deployment $working): ?DeploymentFile
