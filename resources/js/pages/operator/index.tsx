@@ -28,10 +28,20 @@ type PlanOption = {
     storage_bytes: number;
 };
 
+type AuditEvent = {
+    id: number;
+    action: string;
+    details: Record<string, unknown>;
+    actor: string | null;
+    project: string | null;
+    createdAt: string | null;
+};
+
 type Props = {
     projects: OperatorProject[];
     accounts: OperatorAccount[];
     planOptions: PlanOption[];
+    audit: AuditEvent[];
     storage: {
         orphan_directories: string[];
         orphan_project_directories: string[];
@@ -64,6 +74,7 @@ export default function OperatorIndex({
     projects,
     accounts,
     planOptions,
+    audit,
     storage,
     freeSpace,
     queuedJobs,
@@ -291,6 +302,45 @@ export default function OperatorIndex({
                             </div>
                         ))}
                     </div>
+                </section>
+
+                <section className="luncur-card space-y-3 rounded-2xl p-5">
+                    <h2 className="text-sm font-bold">Audit platform</h2>
+                    <p className="text-muted-foreground text-xs">
+                        Aktivitas terbaru lintas akun dan proyek. Detail tidak
+                        mengandung isi file privat.
+                    </p>
+                    <ul className="divide-y rounded-xl border">
+                        {audit.map((event) => (
+                            <li key={event.id} className="px-3 py-2.5 text-xs">
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-semibold">
+                                        {event.action}
+                                    </span>
+                                    <span className="text-muted-foreground">
+                                        {event.actor ?? 'sistem'}
+                                    </span>
+                                    {event.project && (
+                                        <span className="text-muted-foreground">
+                                            · {event.project}
+                                        </span>
+                                    )}
+                                    <time className="text-muted-foreground ml-auto text-[10px]">
+                                        {event.createdAt
+                                            ? new Date(
+                                                  event.createdAt,
+                                              ).toLocaleString('id-ID')
+                                            : '—'}
+                                    </time>
+                                </div>
+                                {Object.keys(event.details).length > 0 && (
+                                    <p className="text-muted-foreground mt-1 truncate text-[10px]">
+                                        {JSON.stringify(event.details)}
+                                    </p>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
                 </section>
 
                 <section className="space-y-3">
