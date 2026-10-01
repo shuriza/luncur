@@ -23,12 +23,20 @@ class AuthenticateApiToken
         $plaintext = str_starts_with($header, 'Bearer ') ? substr($header, 7) : null;
 
         if ($plaintext === null || $plaintext === '') {
-            return response()->json(['message' => 'Token API diperlukan.'], 401);
+            return response()->json([
+                'message' => 'Token API diperlukan.',
+                'error' => 'request_error',
+                'status' => 401,
+            ], 401);
         }
 
         $token = $this->access->resolveToken($plaintext);
         if ($token === null) {
-            return response()->json(['message' => 'Token tidak valid, kedaluwarsa, atau sudah dicabut.'], 401);
+            return response()->json([
+                'message' => 'Token tidak valid, kedaluwarsa, atau sudah dicabut.',
+                'error' => 'request_error',
+                'status' => 401,
+            ], 401);
         }
 
         $request->attributes->set('api_token', $token);

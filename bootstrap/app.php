@@ -8,10 +8,12 @@ use App\Http\Middleware\ServeVerifiedCustomDomain;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Middleware\AddLinkHeadersForPreloadedAssets;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\ThrottleRequests;
-
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
@@ -57,4 +59,32 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );
+
+        $exceptions->render(function (ValidationException $exception, Request $request) {
+            if (! $request->is('api/*')) {
+                return null;
+            }
+
+            return response()->json([
+                'message' => 'Data request tidak valid.',
+                'error' => 'validation_error',
+                'status' => 422,
+                'errors' => $exception->errors(),
+            ], 422);
+        });
+
+        $exceptions->render(function (Throwable $exception, Request $request) {
+            if (! $request->is('api/*') || $exception instanceof HttpResponseException || $exception instanceof ValidationException) {
+                return null;
+            }
+
+            $status = $exception instanceof HttpExceptionInterface ? $exception->getStatusCode() : 500;
+            $message = $status >= 500 ? 'Terjadi kesalahan pada server.' : ($exception->getMessage() ?: 'Request ditolak.');
+
+            return response()->json([
+                'message' => $message,
+                'error' => $status >= 500 ? 'server_error' : 'request_error',
+                'status' => $status,
+            ], $status);
+        });
     })->create();
