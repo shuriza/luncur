@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Deployment;
 use App\Models\Project;
+use App\Services\AccountPlanService;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -31,7 +32,12 @@ class DashboardController extends Controller
 
         $perPage = in_array($perPage, [12, 24, 48], true) ? $perPage : 12;
 
-        $builder = $user->projects()
+        $visibleProjects = Project::query()->where(function ($query) use ($user): void {
+            $query->where('user_id', $user->id)
+                ->orWhereHas('members', fn ($members) => $members->where('user_id', $user->id));
+        });
+
+        $builder = (clone $visibleProjects)
             ->with('workingDeployment')
             ->with('publishedRelease.deployment')
             ->withCount('deployments')
@@ -75,7 +81,7 @@ class DashboardController extends Controller
             // The CI snippets must point at the deployment that will run them,
             // so the base URL is derived from the request rather than hardcoded.
             'apiBaseUrl' => url('/api'),
-            'projectChoices' => $user->projects()
+            'projectChoices' => (clone $visibleProjects)
                 ->orderBy('name')
                 ->get(['id', 'name'])
                 ->map(fn (Project $project): array => ['id' => $project->id, 'name' => $project->name]),
@@ -86,7 +92,10 @@ class DashboardController extends Controller
                 'draft' => $user->projects()->whereNull('published_release_id')->count(),
                 'deployments' => $user->projects()->withCount('deployments')->get()->sum('deployments_count'),
                 'storageBytes' => $this->storageUsage($user->id),
-                'storageLimit' => (int) config('luncur.account_storage_bytes', 1073741824),
+                'storageLimit' => app(AccountPlanService::class)->storageLimit($user),
+                'plan' => $user->plan,
+                'planLabel' => app(AccountPlanService::class)->definition($user)['label'],
+                'projectLimit' => app(AccountPlanService::class)->projectLimit($user),
                 'trashed' => $user->projects()->onlyTrashed()->count(),
             ],
         ]);
