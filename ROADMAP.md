@@ -1,0 +1,372 @@
+# Roadmap Pengembangan Luncur
+
+Roadmap ini untuk pengembangan lokal/staging terlebih dahulu. Push dan deployment
+production dilakukan terpisah setelah batch yang relevan disetujui.
+
+## Status saat ini
+
+Branch lokal `main` memiliki tujuh commit yang belum dipush ke `origin/main`.
+Kontrak yang sudah tersedia:
+
+- Ruang kerja dan rilis publik immutable.
+- Editor, batch file mutation, diff, compare, restore, backup/import.
+- Preview capability dan share token dengan lifecycle suspend/trash.
+- Analytics halaman publik agregat.
+- Redirect URL per rilis.
+- Domain kustom dengan verifikasi TXT.
+- Kolaborasi anggota dan paket akun.
+- API CI dengan token scope, idempotency, dan queued deployment status.
+- Panel operator: suspend/resume, purge dua tahap, storage prune, penetapan
+  paket akun, dan audit platform.
+- `luncur:doctor`, reaper deployment, dan purge trash.
+
+## Kontrak saat ini yang harus dipertahankan
+
+- `GET /api/projects/{project}/deployments/{deployment}` membaca status revisi
+  dengan scope token `deploy`.
+- `PATCH /operator/accounts/{user}/plan` hanya dapat dipanggil operator dan
+  mencatat `account_plan_changed`.
+- `ProcessDeploymentJob::TIMEOUT_SECONDS` saat ini `600`; konfigurasi queue
+  harus memakai `retry_after` lebih besar dari nilai tersebut.
+- `php artisan luncur:doctor`, `php artisan luncur:reap-deployments`, dan
+  `php artisan luncur:purge-trash` adalah command operasional yang sudah ada.
+- Push production tidak termasuk dalam batch lokal; dilakukan setelah review
+  eksplisit.
+
+## Aturan pengerjaan batch
+
+1. Satu batch harus punya acceptance criteria yang dapat diuji.
+2. Batch berikutnya tidak dimulai bila kontrak batch sebelumnya belum stabil.
+3. Setiap batch wajib memperbarui test yang menangkap bug konsumen, bukan hanya
+   menguji wiring internal.
+4. Setiap batch wajib memperbarui dokumentasi bila kontrak pengguna berubah.
+5. Commit dibuat per batch. Push dilakukan terpisah setelah review.
+6. Jangan mengaktifkan fitur production yang membutuhkan infrastruktur sebelum
+   worker, scheduler, DNS, TLS, dan mailer tersedia.
+
+---
+
+## Batch 1 — Hardening data dan lifecycle tenant
+
+**Status:** prioritas berikutnya.
+
+### Tujuan
+
+Memastikan seluruh data tenant, event audit, token, dan artefak filesystem punya
+lifecycle yang konsisten ketika project, user, domain, atau deployment dihapus.
+
+### Pekerjaan
+
+- Audit foreign key dan soft-delete untuk:
+  - project dan slug reservation;
+  - deployment dan deployment files;
+  - releases;
+  - activity events;
+  - preview shares;
+  - custom domains;
+  - project members dan invitations;
+  - API tokens dan operations.
+- Pastikan purge user menghapus atau mengarsipkan seluruh artefak yang memang
+  menjadi tanggung jawab user.
+- Pastikan event audit global tetap terbaca setelah project dihapus.
+- Pastikan token yang terkait project tidak dapat dipakai setelah project purge.
+- Tambahkan command/report untuk mendeteksi row orphan tanpa menghapus data.
+
+### Acceptance criteria
+
+- Purge project tidak meninggalkan row tenant yang tidak dapat dijelaskan.
+- Purge user tidak meninggalkan file deployment, backup, staging, atau token.
+- Token API, share token, dan capability token yang terkait project purge selalu
+  mendapat `401`/`404` sesuai kontraknya.
+- Audit event global tetap menyimpan actor dan identitas ringkas project.
+- Test orphan report lulus untuk database bersih dan fixture kerusakan.
+
+### Bukan scope
+
+- Object storage cloud.
+- Retensi legal/compliance.
+- Penghapusan otomatis tanpa report dan guard.
+
+---
+
+## Batch 2 — Queue observability dan recovery
+
+**Status:** setelah Batch 1.
+
+### Tujuan
+
+Membuat deployment queued mudah dipantau dan dipulihkan tanpa membuka akses ke
+isi privat.
+
+### Pekerjaan
+
+- Tambahkan status polling yang hemat request atau endpoint `wait` terbatas.
+- Tambahkan retry/requeue terkontrol untuk deployment failed yang masih punya
+  parked upload valid.
+- Tambahkan alasan failure yang stabil untuk consumer API.
+- Tambahkan metrik agregat operator:
+  - processing;
+  - failed;
+  - stale;
+  - waktu tunggu tertua;
+  - retry count.
+- Tambahkan batas dan dokumentasi untuk `tries`, `timeout`, `retry_after`, dan
+  heartbeat.
+- Pastikan reaper tidak berlomba dengan worker yang masih aktif.
+
+### Acceptance criteria
+
+- CI dapat mengunggah, menerima `202`, polling, lalu membedakan `ready` dan
+  `failed` secara deterministik.
+- Requeue tidak membuat deployment atau operasi idempotency ganda.
+- Deployment stale dibersihkan reservasinya tepat satu kali.
+- Doctor dan panel operator menunjukkan angka yang sama untuk queue state.
+- Test race/retry mencakup worker selesai bersamaan dengan reaper.
+
+### Bukan scope
+
+- Migrasi ke Redis/SQS.
+- Autoscaling worker.
+- Dashboard observability eksternal.
+
+---
+
+## Batch 3 — Activity dan audit yang dapat ditelusuri
+
+**Status:** setelah Batch 1.
+
+### Tujuan
+
+Menjadikan activity feed berguna untuk diagnosis, bukan sekadar daftar action.
+
+### Pekerjaan
+
+- Tambahkan label lokal untuk semua action yang saat ini masih tampil sebagai
+  identifier mentah.
+- Tambahkan filter audit operator berdasarkan action, actor, project, dan
+  rentang waktu.
+- Tambahkan pagination audit platform.
+- Bedakan event user-facing dan event internal/maintenance.
+- Tetapkan bentuk detail event per action agar frontend tidak menebak struktur
+  JSON.
+- Tambahkan redaction rule untuk email/token/path privat yang tidak boleh tampil.
+
+### Acceptance criteria
+
+- Activity project hanya menampilkan event yang boleh dilihat user tersebut.
+- Audit operator dapat difilter tanpa membaca isi deployment.
+- Token plaintext, password, dan isi file tidak pernah masuk detail event.
+- Event account plan, operator purge, suspend/resume, queue failure, dan domain
+  verification punya label dan detail yang terbaca.
+- Pagination audit tetap cepat pada fixture event besar.
+
+### Bukan scope
+
+- Full-text search eksternal.
+- Immutable compliance log berbasis third-party.
+
+---
+
+## Batch 4 — Kontrak API CI v2
+
+**Status:** setelah Batch 2.
+
+### Tujuan
+
+Membuat API pipeline lebih jelas untuk client automation dan backward-compatible.
+
+### Pekerjaan
+
+- Tambahkan endpoint metadata deployment yang mengembalikan timestamps dan
+  links yang diperlukan pipeline.
+- Standarkan error envelope:
+  - authentication;
+  - authorization;
+  - validation;
+  - stale version;
+  - idempotency collision;
+  - deployment failure.
+- Dokumentasikan retry policy dan status transition.
+- Tambahkan header/request ID bila observability internal sudah tersedia.
+- Tambahkan contract fixture atau OpenAPI ringan tanpa membuat generator kedua.
+- Sediakan contoh polling shell dan GitHub Actions yang berhenti jika status
+  `failed`.
+
+### Acceptance criteria
+
+- Semua response API state-changing punya schema stabil.
+- Client dapat membedakan retry aman dari retry yang harus dihentikan.
+- Idempotency replay mengembalikan payload dan status HTTP yang konsisten.
+- API tidak pernah mengembalikan redirect HTML.
+- Test contract mencakup token scope, project scope, queue, failure, dan stale
+  version.
+
+### Bukan scope
+
+- GraphQL.
+- Build runner di dalam Luncur.
+- Arbitrary webhook execution.
+
+---
+
+## Batch 5 — UX revisi dan collaborative editing
+
+**Status:** setelah Batch 1–3.
+
+### Tujuan
+
+Mengurangi kebingungan saat beberapa tab/user mengubah project yang sama.
+
+### Pekerjaan
+
+- Tambahkan refresh/polling ringan untuk deployment `processing`.
+- Tampilkan siapa actor terakhir dan base version yang berubah.
+- Tampilkan diff sebelum menyimpan batch editor.
+- Tambahkan pesan stale mutation yang menunjuk tindakan pemulihan.
+- Perjelas permission UI untuk viewer/editor/admin/owner.
+- Tambahkan empty/error/loading state yang konsisten di tab project.
+- Hindari optimistic UI untuk perubahan yang membuat immutable revision sebelum
+  server mengonfirmasi.
+
+### Acceptance criteria
+
+- User tidak dapat mempublikasikan deployment processing/failed dari UI.
+- Tab history memperbarui status tanpa reload penuh atau menampilkan tombol
+  refresh yang jelas.
+- Editor menunjukkan konflik base version dengan tindakan yang dapat dipahami.
+- Viewer tidak melihat kontrol mutation.
+- Screenshot/docs UI diperbarui bila layout berubah.
+
+### Bukan scope
+
+- Real-time WebSocket editing.
+- Merge algorithm untuk dua editor simultan.
+
+---
+
+## Batch 6 — Domain dan origin production hardening
+
+**Status:** setelah Batch 1 dan sebelum go-live.
+
+### Tujuan
+
+Memastikan custom domain dan content origin aman di reverse proxy nyata.
+
+### Pekerjaan
+
+- Dokumentasikan konfigurasi reverse proxy Caddy/Nginx minimal.
+- Tambahkan validasi forwarded host/proto sesuai deployment topology.
+- Uji canonical URL, asset prefix, redirect, CSP, dan TLS termination.
+- Perjelas state domain: pending, verified, serving, unavailable.
+- Tambahkan health check untuk content origin.
+- Uji revoke/suspend/trash terhadap host custom dan token preview.
+
+### Acceptance criteria
+
+- Host belum verified tidak pernah menyajikan konten.
+- Host verified tetapi project suspended/trash tidak menyajikan konten.
+- Origin publik dan origin aplikasi menghasilkan URL yang konsisten.
+- Tidak ada open redirect atau host-header poisoning pada canonical URL.
+- Doctor memberi pesan operasional yang tepat untuk target CNAME kosong/tidak valid.
+
+### Bukan scope
+
+- Penerbitan sertifikat di dalam aplikasi.
+- DNS provider API.
+
+---
+
+## Batch 7 — Production operations dan disaster recovery
+
+**Status:** sebelum production.
+
+### Tujuan
+
+Membuat deployment dapat dioperasikan dan dipulihkan oleh operator lain.
+
+### Pekerjaan
+
+- Runbook backup database dan private storage.
+- Restore drill pada environment terisolasi.
+- Supervisor/systemd/container example untuk queue worker dan scheduler.
+- Log rotation dan alert untuk failed jobs, stale deployments, disk rendah,
+  storage inconsistency, mail failure.
+- Health/readiness endpoint untuk web, database, queue, storage, dan mail config.
+- Checklist rotate API token, APP_KEY policy, dan credential handling.
+
+### Acceptance criteria
+
+- Restore drill menghasilkan project, release, dan file yang dapat disajikan.
+- Queue worker restart tidak menggandakan deployment.
+- Disk rendah dan queue retry mismatch terlihat lewat doctor/monitoring.
+- Runbook tidak membutuhkan pengetahuan pribadi developer.
+- Semua secret tetap di environment/secret manager, bukan README.
+
+### Bukan scope
+
+- Billing production.
+- SLA atau multi-region failover.
+
+---
+
+## Batch 8 — Billing dan entitlement
+
+**Status:** hanya setelah model paket stabil di Batch 1–3.
+
+### Tujuan
+
+Mengubah tier operator saat ini menjadi entitlement yang dapat diintegrasikan
+ke penyedia pembayaran tanpa mengikat domain model pada provider tertentu.
+
+### Pekerjaan
+
+- Pisahkan account plan dari subscription/payment state.
+- Tambahkan provider-neutral customer/subscription identifiers.
+- Webhook signature verification dan idempotency.
+- Grace period, past_due, cancellation, dan plan transition policy.
+- Audit semua entitlement change.
+- Tetap dukung operator override untuk incident/support.
+
+### Acceptance criteria
+
+- Webhook dapat diulang tanpa menggandakan perubahan.
+- Paket efektif dan status pembayaran dipisahkan.
+- Quota/membership memakai entitlement yang sama di semua jalur.
+- Operator override tercatat dan dapat dibatalkan.
+- Tidak ada payment secret atau card data disimpan aplikasi.
+
+### Bukan scope
+
+- Memilih provider sekarang.
+- Menyimpan data kartu.
+- Menambahkan invoice generator sebelum provider ditentukan.
+
+---
+
+## Urutan rekomendasi
+
+```text
+Batch 1 Data lifecycle
+   ├── Batch 2 Queue recovery
+   │      └── Batch 4 API CI v2
+   ├── Batch 3 Activity audit
+   │      └── Batch 5 UX collaboration
+   └── Batch 6 Domain hardening
+          └── Batch 7 Production operations
+
+Batch 8 Billing
+  menunggu entitlement dan audit stabil
+```
+
+## Definisi selesai per batch
+
+Sebuah batch dianggap selesai jika:
+
+- acceptance criteria terpenuhi;
+- test regresi relevan lulus;
+- `php artisan test` lulus;
+- `npm run types:check` dan `npm run check` lulus bila frontend tersentuh;
+- `npm run build` lulus bila asset/UI tersentuh;
+- README/kontrak diperbarui;
+- commit batch dibuat;
+- push ditunda sampai review eksplisit.
