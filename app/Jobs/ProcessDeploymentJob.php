@@ -32,9 +32,9 @@ class ProcessDeploymentJob implements ShouldQueue
 {
     use Queueable;
 
-    public int $tries = 2;
+    public const TIMEOUT_SECONDS = 600;
 
-    public int $timeout = 600;
+    public int $timeout = self::TIMEOUT_SECONDS;
 
     /**
      * How long a revision may stay in `processing` before it is considered

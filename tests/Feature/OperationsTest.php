@@ -1680,7 +1680,11 @@ class OperationsTest extends TestCase
      */
     public function test_the_doctor_accepts_an_enabled_queue_with_nothing_waiting(): void
     {
-        config(['luncur.queue_deployments' => true, 'queue.default' => 'database']);
+        config([
+            'luncur.queue_deployments' => true,
+            'queue.default' => 'database',
+            'queue.connections.database.retry_after' => ProcessDeploymentJob::TIMEOUT_SECONDS + 1,
+        ]);
 
         Artisan::call('luncur:doctor');
         $output = $this->doctorOutput();
@@ -1703,6 +1707,22 @@ class OperationsTest extends TestCase
 
         $this->assertMatchesRegularExpression('/Antrean deployment\s*\|\s*PERHATIAN/', $output);
         $this->assertStringContainsString('queue:work', $output);
+    }
+
+    public function test_the_doctor_fails_when_queue_retry_can_duplicate_a_long_job(): void
+    {
+        config([
+            'luncur.queue_deployments' => true,
+            'queue.default' => 'database',
+            'queue.connections.database.retry_after' => ProcessDeploymentJob::TIMEOUT_SECONDS,
+        ]);
+
+        $exit = Artisan::call('luncur:doctor');
+        $output = $this->doctorOutput();
+
+        $this->assertSame(1, $exit);
+        $this->assertMatchesRegularExpression('/Waktu ulang antrean\s*\|\s*GAGAL/', $output);
+        $this->assertStringContainsString('dapat diproses ganda', $output);
     }
 
     /**
