@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\ProcessDeploymentJob;
 use App\Models\ApiToken;
 use App\Models\Deployment;
 use App\Models\Operation;
@@ -14,6 +15,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Scoped JSON API for CI pipelines.
@@ -53,19 +55,31 @@ class DeploymentApiController extends Controller
             }
         }
 
-        $deployment = $this->deployments->deployUpload(
-            project: $model,
-            actor: $request->user(),
-            upload: $request->file('upload'),
-            expectedVersion: $validated['base_version'] ?? null,
-            note: $validated['note'] ?? null,
-        );
+        if (config('luncur.queue_deployments')) {
+            $job = ProcessDeploymentJob::dispatchUpload(
+                project: $model,
+                actor: $request->user(),
+                upload: $request->file('upload'),
+                expectedVersion: $validated['base_version'] ?? null,
+                note: $validated['note'] ?? null,
+            );
+            dispatch($job);
+            $deployment = Deployment::query()->findOrFail($job->deploymentId);
+        } else {
+            $deployment = $this->deployments->deployUpload(
+                project: $model,
+                actor: $request->user(),
+                upload: $request->file('upload'),
+                expectedVersion: $validated['base_version'] ?? null,
+                note: $validated['note'] ?? null,
+            );
+        }
 
         $payload = [
             'deployment_id' => $deployment->id,
             'file_count' => $deployment->file_count,
             'total_size' => $deployment->total_size,
-            'status' => 'ready',
+            'status' => $deployment->status,
         ];
 
         if ($key !== null) {
@@ -76,7 +90,7 @@ class DeploymentApiController extends Controller
             }
         }
 
-        return response()->json($payload, 201);
+        return response()->json($payload, $deployment->isProcessing() ? 202 : 201);
     }
 
     public function publish(Request $request, string $project): JsonResponse
@@ -150,6 +164,23 @@ class DeploymentApiController extends Controller
         }
 
         return response()->json($payload, 200);
+    }
+
+    public function deploymentStatus(Request $request, string $project, string $deployment): JsonResponse
+    {
+        $model = $this->authorize($request, $project, ApiToken::SCOPE_DEPLOY);
+        $revision = $model->deployments()->find($deployment);
+        abort_unless($revision instanceof Deployment, 404);
+
+        return response()->json([
+            'deployment_id' => $revision->id,
+            'status' => $revision->status,
+            'failure_reason' => $revision->failure_reason,
+            'file_count' => $revision->file_count,
+            'total_size' => $revision->total_size,
+            'reserved_size' => $revision->reserved_size,
+            'heartbeat_at' => $revision->heartbeat_at?->toIso8601String(),
+        ]);
     }
 
     public function show(Request $request, string $project): JsonResponse
