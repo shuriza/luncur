@@ -1,4 +1,6 @@
 import { Head, Link } from '@inertiajs/react';
+import { index as activityIndex } from '@/routes/activity';
+import { show as projectShow } from '@/routes/projects';
 import { Activity } from 'lucide-react';
 
 type Event = {
@@ -75,7 +77,7 @@ export default function ActivityIndex({
                                     </span>
                                     {event.project && (
                                         <Link
-                                            href={`/projects/${event.project.id}`}
+                                            href={projectShow(event.project.id)}
                                             className="text-xs font-semibold text-blue-700 underline underline-offset-2 dark:text-blue-300"
                                         >
                                             {event.project.name}
@@ -137,5 +139,5 @@ export default function ActivityIndex({
 }
 
 ActivityIndex.layout = {
-    breadcrumbs: [{ title: 'Aktivitas', href: '/activity' }],
+    breadcrumbs: [{ title: 'Aktivitas', href: activityIndex() }],
 };

@@ -10,6 +10,14 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { download as backupDownload } from '@/actions/App/Http/Controllers/ProjectBackupController';
+import { dashboard as dashboardRoute } from '@/routes';
+import {
+    compare as compareDeployment,
+    download as downloadDeployment,
+    restore as restoreDeployment,
+} from '@/routes/deployments';
+import { diff as diffDeployment } from '@/routes/deployments';
+import { show as projectShow } from '@/routes/projects';
 
 type ChangeStatus = 'added' | 'modified' | 'removed';
 type Deployment = {
@@ -95,7 +103,7 @@ export default function DeploymentCompare({
         if (selected.length === 0) return;
 
         router.post(
-            `/projects/${project.id}/deployments/${targetId}/restore`,
+            restoreDeployment.url([project.id, targetId]),
             { paths: selected, base_version: lockVersion },
             {
                 preserveScroll: true,
@@ -117,7 +125,7 @@ export default function DeploymentCompare({
 
     function compare(base: string, target: string) {
         router.get(
-            `/projects/${project.id}/deployments/${target}/compare`,
+            compareDeployment.url([project.id, target]),
             { base },
             {
                 preserveScroll: true,
@@ -135,7 +143,7 @@ export default function DeploymentCompare({
                 aria-busy={processing}
             >
                 <Link
-                    href={`/projects/${project.id}`}
+                    href={projectShow.url(project.id)}
                     className="text-muted-foreground inline-flex w-fit items-center gap-2 text-xs font-semibold hover:text-blue-600"
                 >
                     <ArrowLeft className="size-4" /> Kembali ke proyek
@@ -259,7 +267,10 @@ export default function DeploymentCompare({
                             File yang berubah
                         </h2>
                         <a
-                            href={`/projects/${project.id}/deployments/${targetId}/download`}
+                            href={downloadDeployment.url([
+                                project.id,
+                                targetId,
+                            ])}
                             download
                             className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
                         >
@@ -333,7 +344,15 @@ export default function DeploymentCompare({
                                         )}
                                         {change.status === 'modified' && (
                                             <Link
-                                                href={`/projects/${project.id}/deployments/${targetId}/diff?base=${baseId}&path=${encodeURIComponent(change.path)}`}
+                                                href={diffDeployment.url(
+                                                    [project.id, targetId],
+                                                    {
+                                                        query: {
+                                                            base: baseId,
+                                                            path: change.path,
+                                                        },
+                                                    },
+                                                )}
                                                 className="hover:bg-muted inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10px] font-semibold"
                                             >
                                                 <FileDiff className="size-3" />{' '}
@@ -388,7 +407,7 @@ export default function DeploymentCompare({
 
 DeploymentCompare.layout = {
     breadcrumbs: [
-        { title: 'Proyek', href: '/dashboard' },
+        { title: 'Proyek', href: dashboardRoute() },
         { title: 'Perbandingan', href: '#' },
     ],
 };

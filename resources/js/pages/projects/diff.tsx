@@ -1,4 +1,6 @@
 import { Head, Link } from '@inertiajs/react';
+import { dashboard as dashboardRoute } from '@/routes';
+import { compare as compareDeployment } from '@/routes/deployments';
 import { ArrowLeft, FileDiff } from 'lucide-react';
 
 type DiffLine = {
@@ -52,7 +54,9 @@ export default function ProjectDiff({
             <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 px-4 py-5 sm:px-6 lg:py-8">
                 <div>
                     <Link
-                        href={`/projects/${project.id}/deployments/${targetId}/compare?base=${baseId}`}
+                        href={compareDeployment.url([project.id, targetId], {
+                            query: { base: baseId },
+                        })}
                         className="text-muted-foreground inline-flex items-center gap-1.5 text-xs font-semibold"
                     >
                         <ArrowLeft className="size-3.5" /> Kembali ke
@@ -131,5 +135,5 @@ export default function ProjectDiff({
 }
 
 ProjectDiff.layout = {
-    breadcrumbs: [{ title: 'Proyek', href: '/dashboard' }],
+    breadcrumbs: [{ title: 'Proyek', href: dashboardRoute() }],
 };

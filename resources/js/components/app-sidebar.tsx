@@ -26,8 +26,12 @@ import type { NavItem } from '@/types';
 
 const mainNavItems: NavItem[] = [
     { title: 'Proyek', href: dashboard(), icon: LayoutGrid },
-    { title: 'Template', href: '/dashboard#templates', icon: LayoutTemplate },
-    { title: 'Integrasi', href: '/dashboard#integrasi', icon: Blocks },
+    {
+        title: 'Template',
+        href: `${dashboard().url}#templates`,
+        icon: LayoutTemplate,
+    },
+    { title: 'Integrasi', href: `${dashboard().url}#integrasi`, icon: Blocks },
     { title: 'Penyimpanan', href: indexStorage(), icon: HardDrive },
 ];
 
@@ -51,7 +55,7 @@ const footerNavItems: NavItem[] = [
     },
     {
         title: 'Integrasi',
-        href: '/dashboard#integrasi',
+        href: `${dashboard().url}#integrasi`,
         icon: Blocks,
     },
 ];
