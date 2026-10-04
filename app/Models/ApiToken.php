@@ -2,8 +2,10 @@
 
 namespace App\Models;
 
+use Database\Factories\ApiTokenFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
@@ -26,7 +28,8 @@ use Illuminate\Support\Carbon;
 #[Fillable(['user_id', 'project_id', 'name', 'token_hash', 'scopes', 'expires_at'])]
 class ApiToken extends Model
 {
-    use HasUlids;
+    /** @use HasFactory<ApiTokenFactory> */
+    use HasFactory, HasUlids;
 
     public const SCOPE_DEPLOY = 'deploy';
 

@@ -61,8 +61,14 @@ class DeploymentDiffService
             return $result;
         }
 
-        $beforeText = $this->readText($project, $base, $before);
-        $afterText = $this->readText($project, $target, $after);
+        /*
+         * A file that exists on only one side is not unreadable — it is simply
+         * absent on the other side. Diff it against empty content so an added or
+         * removed file is shown as such, instead of being reported as binary or
+         * oversized because one read returned null.
+         */
+        $beforeText = $before === null ? '' : $this->readText($project, $base, $before);
+        $afterText = $after === null ? '' : $this->readText($project, $target, $after);
 
         if (! is_string($beforeText) || ! is_string($afterText)) {
             $result['reason'] = 'File ini tidak dapat dibandingkan per baris (biner atau terlalu besar).';

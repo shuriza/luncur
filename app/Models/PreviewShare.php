@@ -2,8 +2,10 @@
 
 namespace App\Models;
 
+use Database\Factories\PreviewShareFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
@@ -27,7 +29,8 @@ use Illuminate\Support\Carbon;
 #[Fillable(['project_id', 'deployment_id', 'created_by', 'token_hash', 'label', 'expires_at'])]
 class PreviewShare extends Model
 {
-    use HasUlids;
+    /** @use HasFactory<PreviewShareFactory> */
+    use HasFactory, HasUlids;
 
     /** @return array{expires_at: 'datetime', revoked_at: 'datetime', last_accessed_at: 'datetime'} */
     protected function casts(): array
