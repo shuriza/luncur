@@ -15,7 +15,6 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
-use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Scoped JSON API for CI pipelines.
@@ -66,13 +65,26 @@ class DeploymentApiController extends Controller
             dispatch($job);
             $deployment = Deployment::query()->findOrFail($job->deploymentId);
         } else {
-            $deployment = $this->deployments->deployUpload(
-                project: $model,
-                actor: $request->user(),
-                upload: $request->file('upload'),
-                expectedVersion: $validated['base_version'] ?? null,
-                note: $validated['note'] ?? null,
-            );
+            try {
+                $deployment = $this->deployments->deployUpload(
+                    project: $model,
+                    actor: $request->user(),
+                    upload: $request->file('upload'),
+                    expectedVersion: $validated['base_version'] ?? null,
+                    note: $validated['note'] ?? null,
+                );
+            } catch (\Throwable $exception) {
+                /*
+                 * A failed operation is recorded too, so a pipeline that
+                 * retries can tell "this key never produced a revision" from
+                 * "this key produced a revision that has since been deleted".
+                 * Without the row, the retry looks like a brand-new request and
+                 * a second attempt is made against bytes that already failed.
+                 */
+                $this->recordFailure($request->user()->id, $model->id, $key, 'deploy', $fingerprint, $exception);
+
+                throw $exception;
+            }
         }
 
         $payload = [
@@ -274,6 +286,18 @@ class DeploymentApiController extends Controller
             ]);
         }
 
+        /*
+         * A failed attempt is terminal for its key. Replaying the failure as a
+         * success would report a 200 for work that never happened; silently
+         * retrying would make the key non-idempotent. The client is told the
+         * key belongs to a failed attempt so it can decide to use a new one.
+         */
+        if ($operation->status === Operation::STATUS_FAILED) {
+            throw ValidationException::withMessages([
+                'idempotency_key' => 'Kunci ini sudah dipakai oleh permintaan yang gagal. Gunakan kunci baru untuk mencoba lagi.',
+            ]);
+        }
+
         return $operation->result;
     }
 
@@ -306,5 +330,36 @@ class DeploymentApiController extends Controller
         }
 
         return null;
+    }
+
+    /**
+     * Record a failed operation so a retry under the same key is not mistaken
+     * for a first attempt.
+     *
+     * The row is best-effort: a failure to write the ledger must not replace
+     * the original exception the caller is about to see.
+     */
+    private function recordFailure(int $actorId, string $projectId, ?string $key, string $action, string $fingerprint, \Throwable $exception): void
+    {
+        if ($key === null) {
+            return;
+        }
+
+        try {
+            Operation::create([
+                'project_id' => $projectId,
+                'actor_id' => $actorId,
+                'idempotency_key' => $key,
+                'action' => $action,
+                'fingerprint' => $fingerprint,
+                'status' => Operation::STATUS_FAILED,
+                'result' => [
+                    'error' => $exception instanceof ValidationException ? 'validation' : 'failed',
+                    'message' => mb_substr($exception->getMessage(), 0, 500),
+                ],
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            // A concurrent request already recorded this key; nothing to add.
+        }
     }
 }

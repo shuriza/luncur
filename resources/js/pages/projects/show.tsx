@@ -140,6 +140,8 @@ type Paginated<T> = {
 type ActivityEvent = {
     id: number;
     action: string;
+    /** Human label supplied by the server. */
+    label: string;
     details: Record<string, unknown>;
     actor: string | null;
     createdAt: string | null;
@@ -208,25 +210,6 @@ const TABS: readonly Tab[] = [
 function isTab(value: string | null): value is Tab {
     return value !== null && (TABS as readonly string[]).includes(value);
 }
-
-const activityLabel: Record<string, string> = {
-    project_created: 'Proyek dibuat',
-    slug_changed: 'Alamat diubah',
-    publish: 'Dipublikasikan',
-    unpublish: 'Dinonaktifkan',
-    reconfigure: 'Pengaturan rilis diubah',
-    restore_snapshot: 'Snapshot dipulihkan',
-    restore_files: 'File dipulihkan',
-    trashed: 'Dipindahkan ke sampah',
-    share_created: 'Link pratinjau dibuat',
-    share_revoked: 'Link pratinjau dicabut',
-    domain_added: 'Domain ditambahkan',
-    domain_verified: 'Domain diverifikasi',
-    domain_removed: 'Domain dilepas',
-    api_token_created: 'Token API dibuat',
-    suspend: 'Ditangguhkan operator',
-    resume: 'Penangguhan dibuka',
-};
 
 export default function ProjectShow({
     project,
@@ -1225,8 +1208,7 @@ export default function ProjectShow({
                                             className="flex flex-wrap items-center gap-2 text-xs"
                                         >
                                             <span className="font-semibold">
-                                                {activityLabel[event.action] ??
-                                                    event.action}
+                                                {event.label}
                                             </span>
                                             {event.actor && (
                                                 <span className="text-muted-foreground">

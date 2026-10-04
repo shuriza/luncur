@@ -14,7 +14,6 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 use ZipArchive;
@@ -407,5 +406,45 @@ class ApiContractTest extends TestCase
             ->assertJsonPath('deployment_id', $stored['deployment_id']);
 
         $this->assertDatabaseCount('operations', 1);
+    }
+
+    /**
+     * A failed attempt is recorded, and its key is terminal.
+     *
+     * Without the row, a pipeline retrying the same key looks like a first
+     * attempt and re-sends bytes that already failed. Replaying the failure as
+     * a success would be worse: it would report 200 for a revision that was
+     * never stored.
+     */
+    public function test_a_failed_operation_is_recorded_and_its_key_cannot_replay_as_success(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Gagal', 'gagal');
+        $token = $this->token($owner, $project, [ApiToken::SCOPE_DEPLOY]);
+        $headers = ['Authorization' => 'Bearer '.$token];
+
+        // A valid ZIP with no index.html passes request validation and then
+        // fails inside the service, which is where the ledger row is written.
+        $this->withHeaders($headers)
+            ->post('/api/projects/'.$project->id.'/deployments', [
+                'upload' => $this->zipUpload(['catatan.txt' => 'tidak ada index']),
+                'idempotency_key' => 'run-fail',
+            ])
+            ->assertStatus(422);
+
+        $this->assertDatabaseHas('operations', [
+            'project_id' => $project->id,
+            'idempotency_key' => 'run-fail',
+            'status' => Operation::STATUS_FAILED,
+        ]);
+
+        // The same key now refuses to pretend it succeeded.
+        $this->withHeaders($headers)
+            ->postJson('/api/projects/'.$project->id.'/deployments', [
+                'upload' => $this->zipUpload(['lain.txt' => 'tetap tidak ada index']),
+                'idempotency_key' => 'run-fail',
+            ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('idempotency_key');
     }
 }

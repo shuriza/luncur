@@ -11,6 +11,7 @@ use App\Services\ProjectReleaseService;
 use App\Services\ProjectService;
 use App\Services\SiteDeploymentService;
 use App\Services\StorageMaintenanceService;
+use App\Support\ActivityActions;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -108,6 +109,8 @@ class OperatorController extends Controller
                     ->through(fn (ActivityEvent $event): array => [
                         'id' => $event->id,
                         'action' => $event->action,
+                        'label' => ActivityActions::label($event->action),
+                        'isPlatform' => ActivityActions::isPlatform($event->action),
                         'details' => $this->redactAuditDetails($event->details),
                         'actor' => $event->actor?->email,
                         'project' => $event->project?->name,
@@ -118,7 +121,14 @@ class OperatorController extends Controller
                 'action' => $auditAction,
                 'project' => $auditProject,
             ],
-            'auditActions' => ActivityEvent::query()->distinct()->orderBy('action')->pluck('action')->values(),
+            // Options carry the label so the filter reads as actions, not as
+            // identifiers, while the value stays the stable action key.
+            'auditActions' => ActivityEvent::query()->distinct()->orderBy('action')->pluck('action')
+                ->map(fn (string $action): array => [
+                    'value' => $action,
+                    'label' => ActivityActions::label($action),
+                ])
+                ->values(),
             'storage' => $this->maintenance->inspect(),
             'freeSpace' => $this->maintenance->freeSpace(),
             'queuedJobs' => DB::table('jobs')->count(),
@@ -128,6 +138,12 @@ class OperatorController extends Controller
                 'trashed' => Project::onlyTrashed()->count(),
                 'suspended' => Project::whereNotNull('suspended_at')->count(),
                 'deployments' => Deployment::count(),
+                'processing' => Deployment::where('status', Deployment::STATUS_PROCESSING)->count(),
+                'failed' => Deployment::where('status', Deployment::STATUS_FAILED)->count(),
+                // Age of the oldest revision still being prepared. A number
+                // that keeps climbing is a wedged worker; the reaper sweeps at
+                // 30 minutes, so an operator wants to see it before that.
+                'oldestProcessingSeconds' => $this->oldestProcessingSeconds(),
             ],
         ]);
     }
@@ -177,6 +193,23 @@ class OperatorController extends Controller
         $this->projects->purge($project);
 
         return back()->with('success', 'Proyek dihapus permanen.');
+    }
+
+    /**
+     * How long the oldest `processing` revision has been running, in seconds.
+     */
+    private function oldestProcessingSeconds(): ?int
+    {
+        $oldest = Deployment::query()
+            ->where('status', Deployment::STATUS_PROCESSING)
+            ->orderBy('created_at')
+            ->first(['created_at']);
+
+        if (! $oldest instanceof Deployment) {
+            return null;
+        }
+
+        return max(0, (int) $oldest->created_at?->diffInSeconds(now()));
     }
 
     /**

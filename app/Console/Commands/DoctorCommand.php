@@ -177,6 +177,9 @@ class DoctorCommand extends Command
 
         if (! $queued) {
             $this->add('Antrean deployment', 'ok', 'nonaktif — unggahan diproses langsung');
+            // Failures and stalled revisions happen on the in-request path too,
+            // so the health row is reported whether or not the queue is on.
+            $this->checkDeploymentQueueHealth();
 
             return;
         }
@@ -215,6 +218,54 @@ class DoctorCommand extends Command
             $waiting === 0
                 ? 'aktif — tidak ada pekerjaan menunggu'
                 : "aktif — {$pending} pekerjaan menunggu, {$processing} revisi sedang diproses; jalankan `php artisan queue:work`",
+        );
+
+        $this->checkDeploymentQueueHealth();
+    }
+
+    /**
+     * How the queue is actually behaving, not just whether it is empty.
+     *
+     * A revision whose heartbeat has stopped is the one case the reaper exists
+     * for, so it is reported before it is swept: seeing the age is what tells
+     * an operator whether a worker is wedged or merely busy.
+     */
+    private function checkDeploymentQueueHealth(): void
+    {
+        try {
+            $oldest = Deployment::query()
+                ->where('status', Deployment::STATUS_PROCESSING)
+                ->orderBy('created_at')
+                ->first(['id', 'created_at', 'heartbeat_at']);
+            $failed = Deployment::query()->where('status', Deployment::STATUS_FAILED)->count();
+        } catch (Throwable $exception) {
+            $this->add('Kesehatan antrean', 'warn', $exception->getMessage());
+
+            return;
+        }
+
+        if (! $oldest instanceof Deployment) {
+            $this->add(
+                'Kesehatan antrean',
+                'ok',
+                $failed === 0
+                    ? 'tidak ada revisi tertahan; belum ada revisi gagal'
+                    : "tidak ada revisi tertahan; {$failed} revisi gagal",
+            );
+
+            return;
+        }
+
+        $age = max(0, (int) $oldest->created_at?->diffInSeconds(now()));
+        $stale = $oldest->heartbeat_at === null
+            || $oldest->heartbeat_at->diffInSeconds(now()) > ProcessDeploymentJob::STALE_AFTER_SECONDS;
+
+        $this->add(
+            'Kesehatan antrean',
+            $stale ? 'warn' : 'ok',
+            $stale
+                ? "revisi tertua berumur {$age}s tanpa heartbeat segar (ambang reaper ".ProcessDeploymentJob::STALE_AFTER_SECONDS."s); {$failed} revisi gagal"
+                : "revisi tertua berumur {$age}s; {$failed} revisi gagal",
         );
     }
 

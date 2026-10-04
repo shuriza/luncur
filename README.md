@@ -368,6 +368,12 @@ boleh memakai `$GITHUB_RUN_ID` yang sama di semuanya. Untuk unggahan, sidik jari
 yang dibandingkan adalah isi arsip, bukan namanya: mengirim ulang kunci yang
 sama dengan arsip yang **berbeda** ditolak sebagai benturan, bukan diputar ulang.
 
+Permintaan yang **gagal** juga dicatat di ledger idempotensi. Kunci yang sudah
+dipakai oleh percobaan gagal bersifat terminal: mengirim ulang kunci itu
+ditolak dengan `422` dan pesan agar memakai kunci baru, bukan diputar ulang
+sebagai sukses (yang akan melaporkan revisi yang tidak pernah ada) dan bukan
+pula dijalankan ulang diam-diam.
+
 ---
 
 ## Panel operator
@@ -379,13 +385,17 @@ layanan platform dan **tidak** memberi akses otomatis ke isi website privat.
 Yang tersedia:
 
 - **Status platform:** jumlah proyek, revisi, proyek di sampah, proyek
-  ditangguhkan, antrean job, job gagal, ruang disk, dan masalah penyimpanan.
+  ditangguhkan, antrean job, job gagal, revisi sedang diproses, revisi gagal,
+  umur revisi tertahan, ruang disk, dan masalah penyimpanan.
 - **Penangguhan proyek:** menangguhkan atau membuka penangguhan tanpa menghapus
   file. Setiap tindakan tercatat sebagai aktivitas proyek.
 - **Paket akun:** menetapkan tier akun lewat
   `PATCH /operator/accounts/{user}/plan`. Perubahan dicatat sebagai
   `account_plan_changed`; pengguna tidak dapat mengubah paketnya sendiri.
-- **Audit platform:** daftar aktivitas terbaru lintas akun dan proyek.
+- **Audit platform:** daftar aktivitas terbaru lintas akun dan proyek, dengan
+  filter action berlabel. Setiap action yang ditulis aplikasi punya label di
+  `App\Support\ActivityActions`; sebuah action tanpa label tampil sebagai
+  identifier dan ditangkap oleh test katalog.
 - **Bersihkan penyimpanan platform:** pembersihan seluruh tenant untuk artefak
   yang terbukti tidak dirujuk dan lebih tua dari satu jam.
 
