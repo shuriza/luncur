@@ -16,6 +16,7 @@ use App\Services\ProjectService;
 use App\Services\ProjectTrafficService;
 use App\Services\SiteDeploymentService;
 use App\Services\SiteReadinessService;
+use App\Support\ActivityActions;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\File;
@@ -184,6 +185,7 @@ class ProjectController extends Controller
                 ->map(fn (ActivityEvent $event): array => [
                     'id' => $event->id,
                     'action' => $event->action,
+                    'label' => ActivityActions::label($event->action),
                     'details' => $event->details,
                     'actor' => $event->actor?->name,
                     'createdAt' => $event->created_at?->toIso8601String(),

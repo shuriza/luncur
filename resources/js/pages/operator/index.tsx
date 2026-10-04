@@ -45,6 +45,8 @@ type PlanOption = {
 type AuditEvent = {
     id: number;
     action: string;
+    label: string;
+    isPlatform: boolean;
     details: Record<string, unknown>;
     actor: string | null;
     project: string | null;
@@ -65,7 +67,7 @@ type Props = {
     planOptions: PlanOption[];
     audit: AuditPage;
     auditFilters: { action: string; project: string };
-    auditActions: string[];
+    auditActions: Array<{ value: string; label: string }>;
     storage: {
         orphan_directories: string[];
         orphan_project_directories: string[];
@@ -84,6 +86,9 @@ type Props = {
         trashed: number;
         suspended: number;
         deployments: number;
+        processing: number;
+        failed: number;
+        oldestProcessingSeconds: number | null;
     };
 };
 function formatBytes(bytes: number | null): string {
@@ -281,6 +286,14 @@ export default function OperatorIndex({
                             ['Ditangguhkan', counts.suspended],
                             ['Antrean job', queuedJobs],
                             ['Job gagal', failedJobs],
+                            ['Revisi diproses', counts.processing],
+                            ['Revisi gagal', counts.failed],
+                            [
+                                'Tertahan terlama',
+                                counts.oldestProcessingSeconds === null
+                                    ? '—'
+                                    : `${Math.floor(counts.oldestProcessingSeconds / 60)} mnt`,
+                            ],
                             ['Ruang disk', formatBytes(freeSpace)],
                             ['Masalah storage', issues],
                         ] as Array<[string, string | number]>
@@ -467,8 +480,11 @@ export default function OperatorIndex({
                             >
                                 <option value="">Semua action</option>
                                 {auditActions.map((action) => (
-                                    <option key={action} value={action}>
-                                        {action}
+                                    <option
+                                        key={action.value}
+                                        value={action.value}
+                                    >
+                                        {action.label}
                                     </option>
                                 ))}
                             </select>
@@ -496,7 +512,7 @@ export default function OperatorIndex({
                             <li key={event.id} className="px-3 py-2.5 text-xs">
                                 <div className="flex flex-wrap items-center gap-2">
                                     <span className="font-semibold">
-                                        {event.action}
+                                        {event.label}
                                     </span>
                                     <span className="text-muted-foreground">
                                         {event.actor ?? 'sistem'}

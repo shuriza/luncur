@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\ActivityEvent;
+use App\Support\ActivityActions;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -36,6 +37,10 @@ class ActivityController extends Controller
             'events' => $events->through(fn (ActivityEvent $event): array => [
                 'id' => $event->id,
                 'action' => $event->action,
+                // The label travels with the event so the feed never renders a
+                // raw identifier for an action the platform knows about.
+                'label' => ActivityActions::label($event->action),
+                'isPlatform' => ActivityActions::isPlatform($event->action),
                 'details' => $event->details,
                 'actor' => $event->actor?->name,
                 'project' => $event->project ? [

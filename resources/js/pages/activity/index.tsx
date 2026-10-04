@@ -6,6 +6,9 @@ import { Activity } from 'lucide-react';
 type Event = {
     id: number;
     action: string;
+    /** Human label supplied by the server, so no action renders as an identifier. */
+    label: string;
+    isPlatform: boolean;
     details: Record<string, unknown>;
     actor: string | null;
     project: { id: string; name: string; slug: string } | null;
@@ -19,25 +22,6 @@ type Paginated<T> = {
     total: number;
     prev_page_url: string | null;
     next_page_url: string | null;
-};
-
-const labels: Record<string, string> = {
-    project_created: 'Proyek dibuat',
-    slug_changed: 'Alamat publik diubah',
-    publish: 'Rilis dipublikasikan',
-    unpublish: 'Website dinonaktifkan',
-    reconfigure: 'Pengaturan rilis diubah',
-    restore_snapshot: 'Snapshot dipulihkan ke ruang kerja',
-    restore_files: 'File terpilih dipulihkan',
-    trashed: 'Proyek dipindahkan ke sampah',
-    share_created: 'Link pratinjau dibuat',
-    share_revoked: 'Link pratinjau dicabut',
-    domain_added: 'Domain ditambahkan',
-    domain_verified: 'Domain diverifikasi',
-    domain_removed: 'Domain dilepas',
-    api_token_created: 'Token API dibuat',
-    suspend: 'Proyek ditangguhkan',
-    resume: 'Penangguhan dibuka',
 };
 
 export default function ActivityIndex({
@@ -73,7 +57,7 @@ export default function ActivityIndex({
                             >
                                 <div className="flex flex-wrap items-center gap-2">
                                     <span className="text-sm font-bold">
-                                        {labels[event.action] ?? event.action}
+                                        {event.label}
                                     </span>
                                     {event.project && (
                                         <Link

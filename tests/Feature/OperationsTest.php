@@ -1755,6 +1755,55 @@ class OperationsTest extends TestCase
         $this->assertStringContainsString('queue:work', $output);
     }
 
+    /**
+     * A revision stuck in `processing` with a stale heartbeat is the case the
+     * reaper exists for. The doctor must show it before the reaper sweeps it,
+     * because the age is what tells an operator whether a worker is wedged.
+     */
+    public function test_the_doctor_reports_a_stalled_processing_revision(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Tertahan', 'tertahan');
+
+        Deployment::factory()->forProject($project)->processing()->create([
+            'heartbeat_at' => now()->subSeconds(ProcessDeploymentJob::STALE_AFTER_SECONDS + 60),
+            'created_at' => now()->subSeconds(ProcessDeploymentJob::STALE_AFTER_SECONDS + 120),
+        ]);
+
+        Artisan::call('luncur:doctor');
+        $output = $this->doctorOutput();
+
+        $this->assertMatchesRegularExpression('/Kesehatan antrean\s*\|\s*PERHATIAN/', $output);
+        $this->assertStringContainsString('tanpa heartbeat segar', $output);
+
+        // A fresh heartbeat is a busy worker, not a wedged one.
+        Deployment::query()->update(['heartbeat_at' => now(), 'created_at' => now()]);
+
+        Artisan::call('luncur:doctor');
+
+        $this->assertMatchesRegularExpression('/Kesehatan antrean\s*\|\s*OK/', $this->doctorOutput());
+    }
+
+    /**
+     * Failed revisions are reported even with the queue disabled: the
+     * in-request path fails the same way, and a silent failure count is how a
+     * broken upload goes unnoticed.
+     */
+    public function test_the_doctor_reports_failed_revisions_without_a_queue(): void
+    {
+        config(['luncur.queue_deployments' => false]);
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Gagal', 'gagal-doctor');
+
+        Deployment::factory()->forProject($project)->failed()->create();
+
+        Artisan::call('luncur:doctor');
+        $output = $this->doctorOutput();
+
+        $this->assertMatchesRegularExpression('/Kesehatan antrean\s*\|\s*OK/', $output);
+        $this->assertStringContainsString('1 revisi gagal', $output);
+    }
+
     public function test_the_doctor_fails_when_queue_retry_can_duplicate_a_long_job(): void
     {
         config([
