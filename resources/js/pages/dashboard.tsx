@@ -360,7 +360,10 @@ export default function Dashboard({
                             Batas diterapkan server-side
                         </p>
                     </Link>
-                    <div className="luncur-card rounded-2xl p-4">
+                    <Link
+                        href="/storage"
+                        className="luncur-card luncur-focus rounded-2xl p-4"
+                    >
                         <h2 className="flex items-center gap-2 text-xs font-bold">
                             <HardDrive className="size-3.5 text-blue-600" />{' '}
                             Penyimpanan
@@ -384,7 +387,7 @@ export default function Dashboard({
                         <p className="text-muted-foreground mt-1 text-[10px]">
                             Seluruh revisi tersimpan, bukan hanya yang aktif.
                         </p>
-                    </div>
+                    </Link>
                     <Link
                         href="/activity"
                         className="luncur-card luncur-focus rounded-2xl p-4"

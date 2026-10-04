@@ -1,4 +1,4 @@
-import { Head, router } from '@inertiajs/react';
+import { Head, Link, router } from '@inertiajs/react';
 import {
     AlertTriangle,
     Database,
@@ -349,8 +349,15 @@ export default function StorageIndex({
                                             Proyek ini di sampah; seluruh
                                             berkasnya dibebaskan oleh
                                             luncur:purge-trash setelah jendela
-                                            retensi, atau dengan penghapusan
-                                            permanen dari halaman Sampah.
+                                            retensi, atau dengan{' '}
+                                            <Link
+                                                href="/trash"
+                                                className="font-semibold text-blue-700 underline dark:text-blue-300"
+                                            >
+                                                penghapusan permanen dari
+                                                halaman Sampah
+                                            </Link>
+                                            .
                                         </p>
                                     )}
                                 </li>

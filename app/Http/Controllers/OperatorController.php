@@ -51,6 +51,7 @@ class OperatorController extends Controller
 
         return Inertia::render('operator/index', [
             'projects' => Project::query()
+                ->withTrashed()
                 ->with('user:id,name,email')
                 ->latest('updated_at')
                 ->limit(100)
@@ -61,6 +62,9 @@ class OperatorController extends Controller
                     'slug' => $project->slug,
                     'owner' => $project->user?->email,
                     'isSuspended' => $project->isSuspended(),
+                    // A project in the trash is the only one eligible for the
+                    // permanent purge, so the panel has to say which it is.
+                    'isTrashed' => $project->trashed(),
                     'reason' => $project->suspension_reason,
                     'suspendedAt' => $project->suspended_at?->toIso8601String(),
                     'deployments' => $project->deployments()->count(),

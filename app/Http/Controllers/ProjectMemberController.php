@@ -18,32 +18,16 @@ class ProjectMemberController extends Controller
 {
     public function __construct(private ProjectMembershipService $memberships) {}
 
-    public function index(Request $request, Project $project): Response
+    /**
+     * The members view is a tab on the project page. This route stays as a
+     * redirect so an existing link keeps working, instead of maintaining a
+     * second page that duplicates the same list.
+     */
+    public function index(Request $request, Project $project): RedirectResponse
     {
         Gate::authorize('view', $project);
-        $canManage = Gate::forUser($request->user())->allows('manageMembers', $project);
 
-        return Inertia::render('projects/members', [
-            'project' => ['id' => $project->id, 'name' => $project->name],
-            'canManage' => $canManage,
-            'members' => $project->members()->with('user:id,name,email')->orderBy('created_at')->get()->map(fn (ProjectMember $member): array => [
-                'id' => $member->id,
-                'userId' => $member->user_id,
-                'name' => $member->user->name,
-                'email' => $member->user->email,
-                'role' => $member->role,
-            ]),
-            'invitations' => $canManage
-                ? $project->invitations()->whereNull('accepted_at')->whereNull('revoked_at')->where('expires_at', '>', now())->get()->map(fn (ProjectInvitation $invitation): array => [
-                    'id' => $invitation->id,
-                    'email' => $invitation->email,
-                    'role' => $invitation->role,
-                    'expiresAt' => $invitation->expires_at->toIso8601String(),
-                ])
-                : [],
-            'ownerId' => $project->user_id,
-            'currentUserId' => $request->user()->id,
-        ]);
+        return redirect()->route('projects.show', ['project' => $project, 'tab' => 'members']);
     }
 
     public function invite(Request $request, Project $project): RedirectResponse
