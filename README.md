@@ -624,13 +624,25 @@ composer ci:check    # pemeriksaan frontend + tipe + test
 Terpisah:
 
 ```bash
-php artisan test                     # 276 test, 1930 asersi
+php artisan test                     # 384 test, 2595 asersi
 php vendor/bin/phpstan analyse       # 0 error
 php vendor/bin/pint --test           # format PHP
 npm run check                        # lint + format frontend
 npm run types:check                  # tsc --noEmit
 npm run build                        # aset produksi
 ```
+
+**Gate struktural.** Suite ini memuat beberapa penjaga yang gagal saat sebuah
+konvensi dilanggar, bukan saat sebuah fitur rusak. Instalasi ini tidak memasang
+pcov maupun xdebug, jadi ambang coverage numerik tidak dapat ditegakkan di sini;
+penjaga berikut bisa, dan masing-masing menjaga invarian yang benar-benar
+pernah dilanggar:
+
+| Penjaga | Menolak |
+| --- | --- |
+| `ModelFactoryCoverageTest` | model baru tanpa factory |
+| `FrontendRouteUsageTest` | path rute aplikasi yang ditulis manual di frontend |
+| `ActivityActionCatalogueTest` | action audit tanpa label di `ActivityActions` |
 
 ---
 
