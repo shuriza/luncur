@@ -465,6 +465,7 @@ belum tersedia; operator mengubah tier.
 php artisan luncur:doctor            # laporkan kesiapan produksi apa adanya
 php artisan luncur:reap-deployments  # gagalkan revisi yang berhenti di tengah
 php artisan luncur:purge-trash       # hapus permanen proyek kedaluwarsa
+php artisan luncur:prune-traffic     # buang agregat traffic di luar jendela analytics
 ```
 
 `luncur:doctor` memeriksa konfigurasi nyata mesin ini dan melaporkan kegagalan
@@ -497,6 +498,13 @@ Jadwal bawaan (butuh `php artisan schedule:work` atau cron):
 | ------------------------- | --------------- |
 | `luncur:reap-deployments` | setiap 10 menit |
 | `luncur:purge-trash`      | harian 03.30    |
+| `luncur:prune-traffic`    | harian 04.10    |
+
+`luncur:prune-traffic` menerima `--days=` dengan aturan yang sama seperti
+`luncur:purge-trash`: override kosong, bukan angka, atau nol ditolak dengan exit
+code non-nol. Jendela bawaan 400 hari (`LUNCUR_TRAFFIC_RETENTION_DAYS`), jauh di
+atas rentang analytics terjauh (90 hari), jadi sweep ini tidak pernah mengubah
+laporan yang bisa diminta pengguna.
 
 **Antrean unggahan bersifat opsional.** Secara default unggahan diproses di
 dalam request. Mengaktifkan `LUNCUR_QUEUE_DEPLOYMENTS=true` tanpa worker yang
