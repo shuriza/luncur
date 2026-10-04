@@ -3,6 +3,7 @@
 namespace App\Http\Middleware;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 use Inertia\Middleware;
 
 class HandleInertiaRequests extends Middleware
@@ -40,6 +41,11 @@ class HandleInertiaRequests extends Middleware
             'name' => config('app.name'),
             'auth' => [
                 'user' => $request->user(),
+                // Whether to offer the operator entry point. The route is
+                // already gated server-side; this only decides whether the UI
+                // links to it, so an ordinary account never sees a door it
+                // cannot open.
+                'canOperate' => $request->user() !== null && Gate::allows('operate'),
             ],
             'flash' => [
                 'success' => fn () => $request->session()->get('success'),

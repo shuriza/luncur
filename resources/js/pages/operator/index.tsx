@@ -1,5 +1,5 @@
 import { Head, router, usePage } from '@inertiajs/react';
-import { AlertTriangle, RefreshCcw, ServerCog } from 'lucide-react';
+import { AlertTriangle, RefreshCcw, ServerCog, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { prune as prunePlatform } from '@/routes/operator/storage';
 
@@ -9,6 +9,7 @@ type OperatorProject = {
     slug: string;
     owner: string | null;
     isSuspended: boolean;
+    isTrashed: boolean;
     reason: string | null;
     suspendedAt: string | null;
     deployments: number;
@@ -182,6 +183,25 @@ export default function OperatorIndex({
 
     function clearOverride(account: OperatorAccount) {
         router.delete(`/operator/accounts/${account.id}/entitlement-override`, {
+            preserveScroll: true,
+        });
+    }
+
+    /**
+     * Permanently removing a tenant's project is the most consequential action
+     * on this panel, so it is a deliberate two-step: the project must already
+     * be in the trash, and the operator confirms the irreversible part.
+     */
+    function purge(project: OperatorProject) {
+        if (
+            !window.confirm(
+                `Hapus permanen “${project.name}”? Seluruh file dan riwayatnya ikut terhapus dan tidak dapat dipulihkan.`,
+            )
+        ) {
+            return;
+        }
+
+        router.delete(`/operator/projects/${project.id}`, {
             preserveScroll: true,
         });
     }
@@ -519,10 +539,14 @@ export default function OperatorIndex({
                 </section>
 
                 <section className="space-y-3">
-                    <h2 className="text-sm font-bold">Penangguhan proyek</h2>
+                    <h2 className="text-sm font-bold">
+                        Penangguhan dan penghapusan proyek
+                    </h2>
                     <p className="text-muted-foreground text-xs">
                         Penangguhan menghentikan pelayanan publik tanpa
-                        menghapus file, dan tercatat sebagai aktivitas proyek.
+                        menghapus file. Penghapusan permanen hanya tersedia
+                        untuk proyek yang sudah berada di sampah, dan tercatat
+                        sebagai aktivitas platform.
                     </p>
                     <ul className="space-y-2">
                         {projects.map((project) => (
@@ -542,11 +566,25 @@ export default function OperatorIndex({
                                             DITANGGUHKAN
                                         </span>
                                     )}
+                                    {project.isTrashed && (
+                                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                            DI SAMPAH
+                                        </span>
+                                    )}
                                     <span className="text-muted-foreground ml-auto text-[11px]">
                                         {project.owner}
                                     </span>
                                 </div>
-                                {project.isSuspended ? (
+                                {project.isTrashed ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => purge(project)}
+                                        className="mt-3 inline-flex items-center gap-1 rounded-lg border border-red-300 px-3 py-1.5 text-xs font-bold text-red-700 dark:border-red-800 dark:text-red-300"
+                                    >
+                                        <Trash2 className="size-3.5" /> Hapus
+                                        permanen
+                                    </button>
+                                ) : project.isSuspended ? (
                                     <>
                                         {project.reason && (
                                             <p className="mt-1.5 text-xs">

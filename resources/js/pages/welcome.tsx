@@ -321,22 +321,45 @@ export default function Welcome() {
                                         palsu dan tanpa mengunci data.
                                     </p>
                                 </div>
-                                <div className="grid grid-cols-2 gap-3">
+                                <ul className="grid grid-cols-2 gap-3">
                                     {[
-                                        'WhatsApp',
-                                        'Google Forms',
-                                        'Google Sheets',
-                                        'Google Drive',
-                                    ].map((name) => (
-                                        <div
-                                            key={name}
-                                            className="dark:bg-card/85 rounded-2xl border bg-white/85 p-4 text-sm font-bold shadow-sm"
-                                        >
-                                            <Code2 className="mb-3 size-5 text-blue-600" />
-                                            {name}
-                                        </div>
+                                        {
+                                            name: 'WhatsApp',
+                                            href: 'https://wa.me/',
+                                            note: 'Tautan kontak',
+                                        },
+                                        {
+                                            name: 'Google Forms',
+                                            href: 'https://forms.google.com/',
+                                            note: 'Tanam formulir',
+                                        },
+                                        {
+                                            name: 'Google Sheets',
+                                            href: 'https://sheets.google.com/',
+                                            note: 'Sumber data',
+                                        },
+                                        {
+                                            name: 'Google Drive',
+                                            href: 'https://drive.google.com/',
+                                            note: 'Simpan berkas',
+                                        },
+                                    ].map((tool) => (
+                                        <li key={tool.name}>
+                                            <a
+                                                href={tool.href}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="dark:bg-card/85 luncur-focus block rounded-2xl border bg-white/85 p-4 text-sm font-bold shadow-sm"
+                                            >
+                                                <Code2 className="mb-3 size-5 text-blue-600" />
+                                                {tool.name}
+                                                <span className="text-muted-foreground mt-0.5 block text-[10px] font-normal">
+                                                    {tool.note}
+                                                </span>
+                                            </a>
+                                        </li>
                                     ))}
-                                </div>
+                                </ul>
                             </div>
                         </div>
                     </section>

@@ -1,12 +1,10 @@
-import { Link } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import {
     Blocks,
-    ExternalLink,
     HardDrive,
     LayoutGrid,
     LayoutTemplate,
-    MessageCircle,
-    Table2,
+    ServerCog,
 } from 'lucide-react';
 import AppLogo from '@/components/app-logo';
 import { NavFooter } from '@/components/nav-footer';
@@ -22,34 +20,45 @@ import {
     SidebarMenuItem,
 } from '@/components/ui/sidebar';
 import { dashboard } from '@/routes';
+import { index as indexOperator } from '@/routes/operator';
+import { index as indexStorage } from '@/routes/storage';
 import type { NavItem } from '@/types';
 
 const mainNavItems: NavItem[] = [
     { title: 'Proyek', href: dashboard(), icon: LayoutGrid },
     { title: 'Template', href: '/dashboard#templates', icon: LayoutTemplate },
     { title: 'Integrasi', href: '/dashboard#integrasi', icon: Blocks },
+    { title: 'Penyimpanan', href: indexStorage(), icon: HardDrive },
 ];
 
+/**
+ * Operator entry point.
+ *
+ * The route is already gated by the `operate` gate, so this only decides
+ * whether an ordinary account is shown a door it cannot open.
+ */
+const operatorNavItem: NavItem = {
+    title: 'Operator',
+    href: indexOperator(),
+    icon: ServerCog,
+};
+
 const footerNavItems: NavItem[] = [
-    { title: 'WhatsApp', href: 'https://wa.me/', icon: MessageCircle },
     {
-        title: 'Google Forms',
-        href: 'https://forms.google.com/',
-        icon: ExternalLink,
-    },
-    {
-        title: 'Google Sheets',
-        href: 'https://sheets.google.com/',
-        icon: Table2,
-    },
-    {
-        title: 'Google Drive',
-        href: 'https://drive.google.com/',
+        title: 'Panduan penyimpanan',
+        href: indexStorage(),
         icon: HardDrive,
+    },
+    {
+        title: 'Integrasi',
+        href: '/dashboard#integrasi',
+        icon: Blocks,
     },
 ];
 
 export function AppSidebar() {
+    const { auth } = usePage().props;
+
     return (
         <Sidebar collapsible="icon" variant="inset">
             <SidebarHeader className="pt-3">
@@ -64,7 +73,13 @@ export function AppSidebar() {
                 </SidebarMenu>
             </SidebarHeader>
             <SidebarContent>
-                <NavMain items={mainNavItems} />
+                <NavMain
+                    items={
+                        auth.canOperate
+                            ? [...mainNavItems, operatorNavItem]
+                            : mainNavItems
+                    }
+                />
             </SidebarContent>
             <SidebarFooter>
                 <NavFooter items={footerNavItems} className="mt-auto" />

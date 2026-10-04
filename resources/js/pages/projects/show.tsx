@@ -163,6 +163,20 @@ type Tab =
     | 'access'
     | 'settings';
 
+const TABS: readonly Tab[] = [
+    'preview',
+    'files',
+    'history',
+    'analytics',
+    'members',
+    'access',
+    'settings',
+];
+
+function isTab(value: string | null): value is Tab {
+    return value !== null && (TABS as readonly string[]).includes(value);
+}
+
 const activityLabel: Record<string, string> = {
     project_created: 'Proyek dibuat',
     slug_changed: 'Alamat diubah',
@@ -196,12 +210,23 @@ export default function ProjectShow({
     readiness,
 }: Props) {
     const { flash, auth, errors } = usePage().props;
-    const [tab, setTab] = useState<Tab>(() =>
-        typeof window !== 'undefined' &&
-        new URLSearchParams(window.location.search).get('tab') === 'analytics'
-            ? 'analytics'
-            : 'preview',
-    );
+    /**
+     * Every tab is addressable through `?tab=`, not only the statistics tab.
+     * A tab that lives only in component state cannot be linked to, which made
+     * the members view reachable only by clicking and led to a second page
+     * duplicating it just to have an address.
+     */
+    const [tab, setTab] = useState<Tab>(() => {
+        if (typeof window === 'undefined') {
+            return 'preview';
+        }
+
+        const requested = new URLSearchParams(window.location.search).get(
+            'tab',
+        );
+
+        return isTab(requested) ? requested : 'preview';
+    });
     // Bumped on every accepted editor save, so the editor can drop the local
     // copies it no longer needs.
     const [savedTick, setSavedTick] = useState(0);
@@ -599,6 +624,25 @@ export default function ProjectShow({
             : []),
     ];
 
+    /**
+     * Switch tab instantly and record the choice in the address bar.
+     *
+     * The address is updated with `history.replaceState` rather than a router
+     * visit: the tab is pure client state, so re-requesting the page just to
+     * change the query string would refetch every prop for no new data.
+     */
+    function selectTab(next: Tab) {
+        setTab(next);
+
+        if (typeof window === 'undefined') {
+            return;
+        }
+
+        const url = new URL(window.location.href);
+        url.searchParams.set('tab', next);
+        window.history.replaceState(window.history.state, '', url);
+    }
+
     const revisionOptions = deployments.data
         .filter((item) => item.status === 'ready')
         .map((item) => ({
@@ -878,7 +922,7 @@ export default function ProjectShow({
                         <button
                             key={id}
                             type="button"
-                            onClick={() => setTab(id)}
+                            onClick={() => selectTab(id)}
                             aria-pressed={tab === id}
                             className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${tab === id ? 'bg-blue-600 text-white' : 'text-muted-foreground hover:bg-blue-50 dark:hover:bg-blue-950'}`}
                         >
