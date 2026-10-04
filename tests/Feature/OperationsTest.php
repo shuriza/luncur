@@ -9,8 +9,10 @@ use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\User;
 use App\Services\DeploymentArchiveService;
+use App\Services\DeploymentAssetService;
 use App\Services\DeploymentCommitter;
 use App\Services\DeploymentFilePlanner;
+use App\Services\DeploymentSnapshotService;
 use App\Services\DnsTxtResolver;
 use App\Services\ProjectAccessService;
 use App\Services\ProjectService;
@@ -230,8 +232,23 @@ class OperationsTest extends TestCase
 
         // The first attempt hits a transient fault; the second one is handed the
         // same archive, which is the whole point of asking for a retry.
-        $service = new class(app(DeploymentArchiveService::class), app(DeploymentFilePlanner::class), app(DeploymentCommitter::class)) extends SiteDeploymentService
+        $service = new class extends SiteDeploymentService
         {
+            /**
+             * Resolve the collaborators instead of listing them, so adding a
+             * collaborator to the service does not break this test double.
+             */
+            public function __construct()
+            {
+                parent::__construct(
+                    app(DeploymentArchiveService::class),
+                    app(DeploymentFilePlanner::class),
+                    app(DeploymentCommitter::class),
+                    app(DeploymentSnapshotService::class),
+                    app(DeploymentAssetService::class),
+                );
+            }
+
             public int $calls = 0;
 
             public function prepareReservedDeployment(

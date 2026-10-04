@@ -13,7 +13,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use ZipArchive;
 
 /**
  * The revision workflow: upload, edit, mutate files, restore, export.
@@ -53,6 +52,8 @@ class SiteDeploymentService
         private DeploymentArchiveService $archives,
         private DeploymentFilePlanner $planner,
         private DeploymentCommitter $committer,
+        private DeploymentSnapshotService $snapshots,
+        private DeploymentAssetService $assets,
     ) {}
 
     public function deployUpload(
@@ -354,10 +355,6 @@ class SiteDeploymentService
     /**
      * Add or replace binary assets as one revision.
      *
-     * Binary content cannot travel through the JSON file-operation path, so the
-     * bytes are written straight into staging. Existing paths are replaced in
-     * place, which is how "replace this image" works without a second endpoint.
-     *
      * @param  array<string, string>  $contents  path => raw bytes
      */
     public function addBinaryFiles(
@@ -366,75 +363,7 @@ class SiteDeploymentService
         ?int $expectedVersion,
         array $contents,
     ): Deployment {
-        if ($contents === []) {
-            throw ValidationException::withMessages(['assets' => 'Tidak ada berkas yang dikirim.']);
-        }
-
-        $project->refresh();
-        if ($expectedVersion !== null && $project->lock_version !== $expectedVersion) {
-            throw StaleProjectException::forField('base_version');
-        }
-
-        $base = $project->workingDeployment;
-        abort_unless($base instanceof Deployment, 404);
-
-        // An asset upload is the same file set as the editor's, so it obeys the
-        // same path rules. Without this, a name that differs only in case
-        // silently replaced the existing file instead of being refused.
-        $current = [];
-        foreach ($base->files as $file) {
-            $current[mb_strtolower($file->path, 'UTF-8')] = $file->path;
-        }
-
-        $total = 0;
-        foreach ($contents as $path => $bytes) {
-            $normalized = str_replace('\\', '/', (string) $path);
-            $this->archives->assertSafeRelativePath($normalized);
-            $this->planner->assertNoPathConflict($current, $normalized, $normalized, 'assets');
-            $current[mb_strtolower($normalized, 'UTF-8')] = $normalized;
-            $total += strlen($bytes);
-        }
-
-        if ($total > DeploymentRules::MAX_UPLOAD_BYTES) {
-            throw ValidationException::withMessages([
-                'assets' => 'Total ukuran aset melebihi batas 15 MB.',
-            ]);
-        }
-
-        $staging = $this->archives->makeStagingDirectory();
-
-        try {
-            if (! File::copyDirectory($this->directory($project, $base), $staging)) {
-                throw ValidationException::withMessages(['assets' => 'Revisi tidak dapat disiapkan.']);
-            }
-
-            foreach ($contents as $path => $bytes) {
-                $normalized = str_replace('\\', '/', (string) $path);
-                $target = $this->archives->safeAbsolutePath($staging, $normalized);
-                File::ensureDirectoryExists(dirname($target));
-
-                if (File::put($target, $bytes) !== strlen($bytes)) {
-                    throw ValidationException::withMessages(['assets' => "Aset {$normalized} tidak dapat disimpan."]);
-                }
-            }
-
-            return $this->committer->publishDirectory(
-                project: $project,
-                actor: $actor,
-                staging: $staging,
-                source: 'upload',
-                originalName: implode(', ', array_keys($contents)),
-                expectedVersion: $expectedVersion,
-            );
-        } catch (ValidationException $exception) {
-            File::deleteDirectory($staging);
-
-            throw ValidationException::withMessages($this->planner->remapErrors($exception->errors(), 'assets'));
-        } catch (\Throwable $exception) {
-            File::deleteDirectory($staging);
-
-            throw $exception;
-        }
+        return $this->assets->add($project, $actor, $expectedVersion, $contents);
     }
 
     /**
@@ -501,46 +430,7 @@ class SiteDeploymentService
     /** The caller must delete the archive after sending it. */
     public function exportArchive(Project $project, Deployment $deployment): string
     {
-        abort_unless($deployment->project_id === $project->id, 404);
-        $files = $deployment->files()->orderBy('path')->get(['path']);
-        abort_if($files->isEmpty(), 404);
-
-        $directory = $this->directory($project, $deployment);
-        $exports = storage_path('app/private/exports');
-        File::ensureDirectoryExists($exports);
-        $archive = tempnam($exports, 'deployment-');
-        if ($archive === false) {
-            throw new \RuntimeException('Arsip unduhan tidak dapat disiapkan.');
-        }
-
-        try {
-            $zip = new ZipArchive;
-            if ($zip->open($archive, ZipArchive::OVERWRITE) !== true) {
-                throw new \RuntimeException('Arsip unduhan tidak dapat dibuka.');
-            }
-
-            try {
-                foreach ($files as $file) {
-                    $absolute = $this->archives->safeAbsolutePath($directory, $file->path);
-                    abort_unless(File::isFile($absolute), 404);
-                    if (! $zip->addFile($absolute, $file->path)) {
-                        throw new \RuntimeException('File deployment tidak dapat diarsipkan.');
-                    }
-                }
-            } finally {
-                if (! $zip->close()) {
-                    throw new \RuntimeException('Arsip unduhan tidak dapat diselesaikan.');
-                }
-            }
-
-            clearstatcache(true, $archive);
-
-            return $archive;
-        } catch (\Throwable $exception) {
-            File::delete($archive);
-
-            throw $exception;
-        }
+        return $this->snapshots->exportArchive($project, $deployment);
     }
 
     public function directory(Project $project, Deployment $deployment): string
@@ -567,89 +457,16 @@ class SiteDeploymentService
         string $sourceLabel = 'restore',
         bool $allowForeignSource = false,
     ): Deployment {
-        $sourceProject = $source->project;
-        abort_unless($sourceProject instanceof Project, 404);
-        abort_unless($source->isReady(), 404);
-
-        $sameProject = $sourceProject->id === $project->id;
-        abort_unless($sameProject || $allowForeignSource, 404);
-
-        $staging = $this->archives->makeStagingDirectory();
-
-        try {
-            // The bytes always come from the project that owns the snapshot.
-            $from = $this->directory($sourceProject, $source);
-
-            if ($paths === null) {
-                if (! File::copyDirectory($from, $staging)) {
-                    throw ValidationException::withMessages(['restore' => 'Snapshot tidak dapat disiapkan.']);
-                }
-            } else {
-                abort_unless($sameProject, 404);
-
-                $base = $project->workingDeployment;
-                $current = [];
-
-                if ($base !== null) {
-                    foreach ($base->files as $file) {
-                        $current[mb_strtolower($file->path, 'UTF-8')] = $file->path;
-                    }
-
-                    if (! File::copyDirectory($this->directory($project, $base), $staging)) {
-                        throw ValidationException::withMessages(['restore' => 'Ruang kerja tidak dapat disiapkan.']);
-                    }
-                }
-
-                foreach ($paths as $path) {
-                    // No trimming: an absolute path must be rejected, not
-                    // silently reinterpreted as a relative one.
-                    $normalized = str_replace('\\', '/', (string) $path);
-
-                    if (str_starts_with($normalized, '/')) {
-                        throw ValidationException::withMessages([
-                            'restore' => "Path {$normalized} harus relatif terhadap root snapshot.",
-                        ]);
-                    }
-
-                    $this->archives->assertSafeRelativePath($normalized);
-
-                    // Copying onto a path that only differs in case would merge
-                    // two files into one on a case-insensitive filesystem, and
-                    // the revision would then be reported as containing a path
-                    // it does not have.
-                    $this->planner->assertNoPathConflict($current, $normalized, $normalized, 'restore');
-
-                    $origin = $this->archives->safeAbsolutePath($from, $normalized);
-                    if (! File::isFile($origin)) {
-                        throw ValidationException::withMessages([
-                            'restore' => "File {$normalized} tidak ada pada deployment sumber.",
-                        ]);
-                    }
-
-                    $target = $this->archives->safeAbsolutePath($staging, $normalized);
-                    File::ensureDirectoryExists(dirname($target));
-                    if (! File::copy($origin, $target)) {
-                        throw ValidationException::withMessages(['restore' => "File {$normalized} tidak dapat dipulihkan."]);
-                    }
-
-                    $current[mb_strtolower($normalized, 'UTF-8')] = $normalized;
-                }
-            }
-
-            return $this->committer->publishDirectory(
-                project: $project,
-                actor: $actor,
-                staging: $staging,
-                source: $sourceLabel,
-                originalName: $source->original_name,
-                expectedVersion: $expectedVersion,
-                note: $note,
-            );
-        } catch (\Throwable $exception) {
-            File::deleteDirectory($staging);
-
-            throw $exception;
-        }
+        return $this->snapshots->snapshot(
+            project: $project,
+            actor: $actor,
+            source: $source,
+            paths: $paths,
+            expectedVersion: $expectedVersion,
+            note: $note,
+            sourceLabel: $sourceLabel,
+            allowForeignSource: $allowForeignSource,
+        );
     }
 
     /**
