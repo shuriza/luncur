@@ -32,6 +32,11 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('dashboard', DashboardController::class)->name('dashboard');
     Route::get('activity', ActivityController::class)->name('activity.index');
     Route::get('settings/plans', [AccountPlanController::class, 'index'])->name('plans.index');
+    // A plan change is initiated by the account holder, not an operator. The
+    // provider decides whether that means a payment or a recorded request.
+    Route::post('settings/plans/checkout', [AccountPlanController::class, 'checkout'])
+        ->middleware('throttle:10,1')
+        ->name('plans.checkout');
     Route::get('storage', [StorageController::class, 'index'])->name('storage.index');
     Route::post('storage/prune', [StorageController::class, 'prune'])->name('storage.prune');
     Route::post('storage/inspect', [StorageController::class, 'inspect'])->name('storage.inspect');

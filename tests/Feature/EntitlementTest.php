@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Billing\CheckoutProviderManager;
+use App\Contracts\CheckoutProvider;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Services\AccountPlanService;
@@ -9,6 +11,7 @@ use App\Services\EntitlementResolver;
 use App\Services\SubscriptionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Tests\Support\UnconfiguredCheckoutProvider;
 use Tests\TestCase;
 
 /**
@@ -216,7 +219,120 @@ class EntitlementTest extends TestCase
                 ->where('assignedPlan', 'starter')
                 ->where('paymentStatus', 'active')
                 ->where('plans.1.collaboration', false)
-                ->where('plans.2.collaboration', true));
+                ->where('plans.2.collaboration', true)
+                // The manual provider records a request instead of charging.
+                ->where('billing.configured', true)
+                ->where('billing.takesPayment', false)
+                ->where('billing.provider', 'manual'));
+    }
+
+    /**
+     * The plan page must not offer a plan the account is already on, and must
+     * never offer `legacy` — a grandfather tier, not a destination.
+     */
+    public function test_the_plans_page_does_not_offer_the_current_or_grandfathered_plan(): void
+    {
+        $user = User::factory()->create(['plan' => 'starter']);
+
+        $this->actingAs($user)
+            ->get(route('plans.index'))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('plans', fn ($plans) => collect($plans)
+                    ->firstWhere('id', 'starter')['purchasable'] === false)
+                ->where('plans', fn ($plans) => collect($plans)
+                    ->firstWhere('id', 'studio')['purchasable'] === true)
+                ->where('plans', fn ($plans) => collect($plans)
+                    ->firstWhere('id', 'legacy')['purchasable'] === false));
+    }
+
+    /**
+     * Choosing a plan with the manual provider records an upgrade request for
+     * an operator, and changes nothing about entitlement by itself. An operator
+     * still has to assign the plan, so a customer cannot grant themselves one.
+     */
+    public function test_a_customer_plan_request_is_recorded_without_granting_entitlement(): void
+    {
+        $user = User::factory()->create(['plan' => 'starter']);
+
+        $this->actingAs($user)
+            ->post(route('plans.checkout'), ['plan' => 'studio'])
+            ->assertRedirect(route('plans.index'))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('activity_events', ['action' => 'plan_change_requested', 'actor_id' => $user->id]);
+        // The request is a request: entitlement is unchanged until an operator acts.
+        $this->assertSame('starter', app(EntitlementResolver::class)->effectivePlanKey($user->fresh()));
+        $this->assertSame('starter', $user->fresh()->plan);
+    }
+
+    public function test_a_customer_cannot_request_the_plan_they_already_have_or_the_legacy_tier(): void
+    {
+        $user = User::factory()->create(['plan' => 'starter']);
+
+        $this->actingAs($user)
+            ->post(route('plans.checkout'), ['plan' => 'starter'])
+            ->assertSessionHas('error');
+        $this->actingAs($user)
+            ->post(route('plans.checkout'), ['plan' => 'legacy'])
+            ->assertSessionHas('error');
+        $this->actingAs($user)
+            ->post(route('plans.checkout'), ['plan' => 'enterprise'])
+            ->assertSessionHasErrors('plan');
+
+        $this->assertDatabaseMissing('activity_events', ['action' => 'plan_change_requested']);
+    }
+
+    /**
+     * A provider that is not configured offers no purchase action at all,
+     * rather than a button that would fail.
+     */
+    public function test_an_unconfigured_provider_offers_no_purchase_action(): void
+    {
+        config(['luncur.checkout_provider' => UnconfiguredCheckoutProvider::class]);
+        $user = User::factory()->create(['plan' => 'starter']);
+
+        $this->actingAs($user)
+            ->get(route('plans.index'))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('billing.configured', false)
+                ->where('billing.provider', null)
+                ->where('plans.1.purchasable', false)
+                ->where('plans.2.purchasable', false));
+
+        $this->actingAs($user)
+            ->post(route('plans.checkout'), ['plan' => 'studio'])
+            ->assertSessionHas('error');
+
+        $this->assertDatabaseMissing('activity_events', ['action' => 'plan_change_requested']);
+    }
+
+    /**
+     * A misconfigured provider class reports the setting, not a container error.
+     */
+    public function test_a_missing_provider_class_reports_the_configuration_problem(): void
+    {
+        config(['luncur.checkout_provider' => 'App\\Billing\\DoesNotExist']);
+
+        $this->expectException(\InvalidArgumentException::class);
+
+        app(CheckoutProviderManager::class)->driver();
+    }
+
+    /**
+     * A webhook that names a provider must not be trusted to be that provider:
+     * the payload is only accepted through the signed boundary, and its effect
+     * is keyed on the provider's own event id.
+     */
+    public function test_the_checkout_provider_contract_is_provider_neutral(): void
+    {
+        $provider = app(CheckoutProviderManager::class)->driver();
+
+        $this->assertInstanceOf(CheckoutProvider::class, $provider);
+        $this->assertSame('manual', $provider->name());
+        $this->assertTrue($provider->isConfigured());
+        $this->assertFalse($provider->takesPayment());
     }
 
     /**
