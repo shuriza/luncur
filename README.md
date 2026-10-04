@@ -922,9 +922,26 @@ sebagai aktivitas: `entitlement_override_set` dan `entitlement_override_cleared`
 
 Penetapan paket langsung tetap tersedia melalui
 `PATCH /operator/accounts/{user}/plan` dan dicatat sebagai `account_plan_changed`.
-Pengguna tidak dapat mengubah paketnya sendiri. Integrasi pembayaran, invoice,
-dan halaman checkout belum tersedia — halaman **Paket akun** menyatakan ini apa
-adanya.
+
+**Permintaan perubahan paket.** Pemilik akun dapat memulai perubahan paket
+melalui `POST /settings/plans/checkout`. Aplikasi tidak memanggil penyedia
+pembayaran mana pun: ia meminta penyedia yang dikonfigurasi untuk memulai
+checkout. Kontraknya adalah `App\Contracts\CheckoutProvider` dengan tiga metode —
+`name()`, `isConfigured()`, `takesPayment()`, dan `startCheckout()` — dan
+dipilih lewat `LUNCUR_CHECKOUT_PROVIDER`.
+
+Bawaannya `ManualCheckoutProvider`: instalasi tanpa penyedia pembayaran tetap
+punya alur yang nyata — memilih paket mencatat event `plan_change_requested`
+untuk ditinjau operator, tanpa transaksi apa pun dan tanpa mengubah entitlement.
+Operator kemudian menetapkan paket dengan aksi operator yang sudah ada. Bila
+penyedia tidak dikonfigurasi, halaman Paket akun tidak menampilkan tombol beli
+sama sekali, bukan tombol yang akan gagal.
+
+Menambahkan penyedia sungguhan berarti menulis satu kelas yang
+mengimplementasikan kontrak itu dan mendaftarkannya di config; `SubscriptionService`,
+`EntitlementResolver`, dan domain model tidak berubah. Verifikasi tanda tangan
+tetap milik penyedia (secret dan algoritmanya spesifik penyedia); idempotensi dan
+entitlement tetap milik aplikasi.
 
 ---
 

@@ -1,5 +1,7 @@
 <?php
 
+use App\Billing\ManualCheckoutProvider;
+
 return [
     // How long an owner-only preview capability link stays valid, in seconds.
     'preview_ttl' => 900,
@@ -75,4 +77,15 @@ return [
         env('LUNCUR_QUEUE_DEPLOYMENTS', false),
         FILTER_VALIDATE_BOOL,
     ),
+
+    /*
+    | Checkout provider.
+    |
+    | The class that turns a plan change into a checkout. The default records an
+    | upgrade request for an operator instead of charging anything, so the plan
+    | page is usable on an installation with no payment provider. A real
+    | integration registers its own {@see \App\Contracts\CheckoutProvider} here
+    | and configures its credentials; no other code changes.
+    */
+    'checkout_provider' => env('LUNCUR_CHECKOUT_PROVIDER', ManualCheckoutProvider::class),
 ];
