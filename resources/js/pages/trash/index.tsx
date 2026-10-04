@@ -1,5 +1,10 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { RotateCcw, Trash2 } from 'lucide-react';
+import {
+    destroy as purgeProject,
+    restore as restoreProject,
+} from '@/routes/projects';
+import { index as trashIndex } from '@/routes/trash';
 
 type TrashedProject = {
     id: string;
@@ -39,7 +44,7 @@ export default function TrashIndex({
         )
             return;
 
-        router.delete(`/trash/${project.id}`, { preserveScroll: true });
+        router.delete(purgeProject.url(project.id), { preserveScroll: true });
     }
 
     return (
@@ -97,7 +102,7 @@ export default function TrashIndex({
                                     type="button"
                                     onClick={() =>
                                         router.post(
-                                            `/trash/${project.id}/restore`,
+                                            restoreProject.url(project.id),
                                             {},
                                             { preserveScroll: true },
                                         )
@@ -153,5 +158,5 @@ export default function TrashIndex({
 }
 
 TrashIndex.layout = {
-    breadcrumbs: [{ title: 'Sampah', href: '/trash' }],
+    breadcrumbs: [{ title: 'Sampah', href: trashIndex() }],
 };

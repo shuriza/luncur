@@ -41,6 +41,38 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+import { dashboard as dashboardRoute } from '@/routes';
+import {
+    download as downloadDeployment,
+    publish as publishDeployment,
+    restore as restoreDeployment,
+    store as storeDeployment,
+    unpublish as unpublishDeployments,
+} from '@/routes/deployments';
+import {
+    destroy as destroyDomain,
+    store as storeDomain,
+    verify as verifyDomain,
+} from '@/routes/domains';
+import {
+    assets as uploadAssetsRoute,
+    batch as batchFiles,
+    batchUpdate as batchUpdateFiles,
+    store as storeFile,
+} from '@/routes/files';
+import {
+    destroy as deleteProject,
+    show as projectShow,
+    update as updateProject,
+} from '@/routes/projects';
+import { download as downloadAnalytics } from '@/routes/projects/analytics';
+import { configuration as projectConfiguration } from '@/routes/projects';
+import {
+    invite as inviteMember,
+    remove as removeMember,
+    revoke as revokeInvitation,
+} from '@/routes/projects/members';
+import { destroy as destroyShare, store as storeShare } from '@/routes/shares';
 
 /**
  * Surface the first message of a failed Inertia visit.
@@ -370,7 +402,7 @@ export default function ProjectShow({
     function selectFile(file: ExplorerFile) {
         setTab('files');
         router.get(
-            `/projects/${project.id}`,
+            projectShow.url(project.id),
             { file: file.id },
             { preserveScroll: true, preserveState: true },
         );
@@ -407,7 +439,7 @@ export default function ProjectShow({
                 setTab('files');
             },
         };
-        const url = `/projects/${project.id}/files`;
+        const url = storeFile.url(project.id);
 
         /*
          * `useForm` captures its initial data once, so `base_version` stayed at
@@ -444,7 +476,7 @@ export default function ProjectShow({
                   }));
 
         router.post(
-            `/projects/${project.id}/files/batch`,
+            batchFiles.url(project.id),
             { base_version: project.lockVersion, operations },
             {
                 preserveScroll: true,
@@ -475,7 +507,7 @@ export default function ProjectShow({
                 content: draft.content,
             })),
         }));
-        editorSave.post(`/projects/${project.id}/files/batch-update`, {
+        editorSave.post(batchUpdateFiles.url(project.id), {
             preserveScroll: true,
             onSuccess: () => {
                 setSavedTick((tick) => tick + 1);
@@ -490,7 +522,7 @@ export default function ProjectShow({
             ...data,
             base_version: project.lockVersion,
         }));
-        revision.post(`/projects/${project.id}/deployments`, {
+        revision.post(storeDeployment.url(project.id), {
             forceFormData: true,
             preserveScroll: true,
             onSuccess: () => revision.reset(),
@@ -508,7 +540,7 @@ export default function ProjectShow({
         payload.append('directory', targetDirectory);
         selected.forEach((file) => payload.append('assets[]', file));
 
-        router.post(`/projects/${project.id}/files/assets`, payload, {
+        router.post(uploadAssetsRoute.url(project.id), payload, {
             forceFormData: true,
             preserveScroll: true,
             onError: notifyFailure,
@@ -524,10 +556,9 @@ export default function ProjectShow({
             base_version: project.lockVersion,
             note,
         }));
-        publish.post(
-            `/projects/${project.id}/deployments/${deploymentId}/publish`,
-            { preserveScroll: true },
-        );
+        publish.post(publishDeployment.url([project.id, deploymentId]), {
+            preserveScroll: true,
+        });
     }
 
     /**
@@ -546,7 +577,7 @@ export default function ProjectShow({
 
     function restoreRevision(revisionToRestore: Revision) {
         router.post(
-            `/projects/${project.id}/deployments/${revisionToRestore.id}/restore`,
+            restoreDeployment.url([project.id, revisionToRestore.id]),
             { base_version: project.lockVersion },
             { preserveScroll: true, onError: notifyFailure },
         );
@@ -561,7 +592,7 @@ export default function ProjectShow({
             return;
 
         router.post(
-            `/projects/${project.id}/unpublish`,
+            unpublishDeployments.url(project.id),
             { base_version: project.lockVersion },
             { preserveScroll: true, onError: notifyFailure },
         );
@@ -573,7 +604,7 @@ export default function ProjectShow({
             ...data,
             base_version: project.lockVersion,
         }));
-        settings.patch(`/projects/${project.id}`, { preserveScroll: true });
+        settings.patch(updateProject.url(project.id), { preserveScroll: true });
     }
 
     function saveConfiguration(event: FormEvent) {
@@ -582,7 +613,7 @@ export default function ProjectShow({
             ...data,
             base_version: project.lockVersion,
         }));
-        configure.post(`/projects/${project.id}/configuration`, {
+        configure.post(projectConfiguration.url(project.id), {
             preserveScroll: true,
         });
     }
@@ -602,7 +633,7 @@ export default function ProjectShow({
                 `Pindahkan “${project.name}” ke sampah? Website langsung tidak dilayani publik.`,
             )
         ) {
-            router.delete(`/projects/${project.id}`);
+            router.delete(deleteProject.url(project.id));
         }
     }
 
@@ -855,7 +886,7 @@ export default function ProjectShow({
                 <div className="flex flex-wrap items-start justify-between gap-4">
                     <div className="min-w-0">
                         <Link
-                            href="/dashboard"
+                            href={dashboardRoute()}
                             className="text-muted-foreground inline-flex items-center gap-1.5 text-xs font-semibold"
                         >
                             <ArrowLeft className="size-3.5" /> Kembali ke proyek
@@ -883,12 +914,23 @@ export default function ProjectShow({
                     </div>
 
                     <div className="flex flex-wrap gap-2">
-                        <a
-                            href={`/projects/${project.id}/deployments/${project.workingDeploymentId}/download`}
-                            className="hover:bg-muted inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold"
-                        >
-                            <Download className="size-3.5" /> Unduh ZIP
-                        </a>
+                        {/*
+                            Only rendered once a working revision exists.
+                            Without this guard the link pointed at
+                            a deployment id of `null`, which is not a
+                            revision and only ever produced a 404.
+                        */}
+                        {project.workingDeploymentId !== null && (
+                            <a
+                                href={downloadDeployment.url([
+                                    project.id,
+                                    project.workingDeploymentId,
+                                ])}
+                                className="hover:bg-muted inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold"
+                            >
+                                <Download className="size-3.5" /> Unduh ZIP
+                            </a>
+                        )}
                         <button
                             type="button"
                             onClick={() => void copyUrl()}
@@ -1229,7 +1271,7 @@ export default function ProjectShow({
                                         value={analyticsDays}
                                         onChange={(event) =>
                                             router.get(
-                                                `/projects/${project.id}`,
+                                                projectShow.url(project.id),
                                                 {
                                                     tab: 'analytics',
                                                     analytics_days:
@@ -1249,7 +1291,10 @@ export default function ProjectShow({
                                         <option value="90">90 hari</option>
                                     </select>
                                     <a
-                                        href={`/projects/${project.id}/analytics.csv?days=${analyticsDays}`}
+                                        href={downloadAnalytics.url(
+                                            project.id,
+                                            { query: { days: analyticsDays } },
+                                        )}
                                         className="rounded-lg border px-3 py-2 text-xs font-semibold"
                                     >
                                         Unduh CSV
@@ -1375,7 +1420,7 @@ export default function ProjectShow({
                                 onSubmit={(event) => {
                                     event.preventDefault();
                                     memberInvite.post(
-                                        `/projects/${project.id}/members/invitations`,
+                                        inviteMember.url(project.id),
                                         {
                                             preserveScroll: true,
                                             onSuccess: () =>
@@ -1448,7 +1493,10 @@ export default function ProjectShow({
                                             type="button"
                                             onClick={() =>
                                                 router.delete(
-                                                    `/projects/${project.id}/members/${member.id}`,
+                                                    removeMember.url([
+                                                        project.id,
+                                                        member.id,
+                                                    ]),
                                                     { preserveScroll: true },
                                                 )
                                             }
@@ -1475,7 +1523,10 @@ export default function ProjectShow({
                                             type="button"
                                             onClick={() =>
                                                 router.delete(
-                                                    `/projects/${project.id}/members/invitations/${invitation.id}`,
+                                                    revokeInvitation.url([
+                                                        project.id,
+                                                        invitation.id,
+                                                    ]),
                                                     { preserveScroll: true },
                                                 )
                                             }
@@ -1501,7 +1552,7 @@ export default function ProjectShow({
                             errors={errors}
                             onCreateShare={(payload) => {
                                 router.post(
-                                    `/projects/${project.id}/shares`,
+                                    storeShare.url(project.id),
                                     payload,
                                     {
                                         preserveScroll: true,
@@ -1513,7 +1564,7 @@ export default function ProjectShow({
                             }}
                             onRevokeShare={(share) => {
                                 router.delete(
-                                    `/projects/${project.id}/shares/${share.id}`,
+                                    destroyShare.url([project.id, share.id]),
                                     {
                                         preserveScroll: true,
                                         onStart: () => setBusy(true),
@@ -1524,7 +1575,7 @@ export default function ProjectShow({
                             }}
                             onAddDomain={(host) => {
                                 router.post(
-                                    `/projects/${project.id}/domains`,
+                                    storeDomain.url(project.id),
                                     { host },
                                     {
                                         preserveScroll: true,
@@ -1536,7 +1587,7 @@ export default function ProjectShow({
                             }}
                             onVerifyDomain={(domain) => {
                                 router.post(
-                                    `/projects/${project.id}/domains/${domain.id}/verify`,
+                                    verifyDomain.url([project.id, domain.id]),
                                     {},
                                     {
                                         preserveScroll: true,
@@ -1548,7 +1599,7 @@ export default function ProjectShow({
                             }}
                             onRemoveDomain={(domain) => {
                                 router.delete(
-                                    `/projects/${project.id}/domains/${domain.id}`,
+                                    destroyDomain.url([project.id, domain.id]),
                                     {
                                         preserveScroll: true,
                                         onStart: () => setBusy(true),
@@ -1974,5 +2025,5 @@ export default function ProjectShow({
 }
 
 ProjectShow.layout = {
-    breadcrumbs: [{ title: 'Proyek', href: '/dashboard' }],
+    breadcrumbs: [{ title: 'Proyek', href: dashboardRoute() }],
 };

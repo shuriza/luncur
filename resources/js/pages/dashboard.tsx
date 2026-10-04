@@ -17,6 +17,16 @@ import { motion, useReducedMotion } from 'motion/react';
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import ProjectBackupController from '@/actions/App/Http/Controllers/ProjectBackupController';
+import { dashboard as dashboardRoute } from '@/routes';
+import { index as activityIndex } from '@/routes/activity';
+import { index as plansIndex } from '@/routes/plans';
+import {
+    duplicate as duplicateProject,
+    show as projectShow,
+    store as storeProject,
+} from '@/routes/projects';
+import { index as storageIndex } from '@/routes/storage';
+import { index as trashIndex } from '@/routes/trash';
 import CiPanel from '@/components/ci-panel';
 import IntegrationGenerator from '@/components/integration-generator';
 import TemplateGallery from '@/components/template-gallery';
@@ -150,7 +160,7 @@ export default function Dashboard({
         if (next.sort !== 'updated') params.sort = next.sort;
         if (next.per_page !== 12) params.per_page = String(next.per_page);
 
-        router.get('/dashboard', params, {
+        router.get(dashboardRoute.url(), params, {
             preserveState: true,
             replace: true,
         });
@@ -171,7 +181,7 @@ export default function Dashboard({
             return;
         }
 
-        form.post('/projects', {
+        form.post(storeProject.url(), {
             forceFormData: true,
             onSuccess: () => {
                 setDialogOpen(false);
@@ -188,7 +198,7 @@ export default function Dashboard({
         if (!name) return;
 
         router.post(
-            `/projects/${project.id}/duplicate`,
+            duplicateProject.url(project.id),
             { name },
             { preserveScroll: true },
         );
@@ -347,7 +357,7 @@ export default function Dashboard({
 
                 <section className="grid gap-4 sm:grid-cols-3">
                     <Link
-                        href="/settings/plans"
+                        href={plansIndex()}
                         className="luncur-card rounded-2xl p-4"
                     >
                         <h2 className="text-xs font-bold">
@@ -361,7 +371,7 @@ export default function Dashboard({
                         </p>
                     </Link>
                     <Link
-                        href="/storage"
+                        href={storageIndex()}
                         className="luncur-card luncur-focus rounded-2xl p-4"
                     >
                         <h2 className="flex items-center gap-2 text-xs font-bold">
@@ -389,7 +399,7 @@ export default function Dashboard({
                         </p>
                     </Link>
                     <Link
-                        href="/activity"
+                        href={activityIndex()}
                         className="luncur-card luncur-focus rounded-2xl p-4"
                     >
                         <h2 className="flex items-center gap-2 text-xs font-bold">
@@ -402,7 +412,7 @@ export default function Dashboard({
                         </p>
                     </Link>
                     <Link
-                        href="/trash"
+                        href={trashIndex()}
                         className="luncur-card luncur-focus rounded-2xl p-4"
                     >
                         <h2 className="flex items-center gap-2 text-xs font-bold">
@@ -541,7 +551,7 @@ export default function Dashboard({
                                     className={`luncur-card group overflow-hidden rounded-2xl transition hover:-translate-y-1 hover:border-blue-300 ${view === 'list' ? 'flex items-center' : ''}`}
                                 >
                                     <Link
-                                        href={`/projects/${project.id}`}
+                                        href={projectShow(project.id)}
                                         className="luncur-focus block min-w-0 flex-1 p-5"
                                     >
                                         <div className="flex items-start justify-between gap-3">
@@ -598,7 +608,7 @@ export default function Dashboard({
                                     </Link>
                                     <div className="flex shrink-0 flex-col gap-1.5 p-3">
                                         <a
-                                            href={`/projects/${project.id}`}
+                                            href={projectShow.url(project.id)}
                                             className="hover:bg-muted inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold"
                                         >
                                             Buka{' '}
@@ -773,5 +783,5 @@ export default function Dashboard({
 }
 
 Dashboard.layout = {
-    breadcrumbs: [{ title: 'Proyek', href: '/dashboard' }],
+    breadcrumbs: [{ title: 'Proyek', href: dashboardRoute() }],
 };

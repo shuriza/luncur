@@ -1,5 +1,6 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { ArrowRight, UsersRound } from 'lucide-react';
+import { dashboard } from '@/routes';
 
 type Props = {
     projectName: string;
@@ -48,7 +49,7 @@ export default function AcceptInvitation({
                         </p>
                     )}
                     <Link
-                        href="/dashboard"
+                        href={dashboard()}
                         className="text-muted-foreground block text-xs font-semibold"
                     >
                         Kembali ke dashboard

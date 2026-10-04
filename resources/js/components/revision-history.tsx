@@ -9,6 +9,11 @@ import {
     Rocket,
 } from 'lucide-react';
 import { download as backupDownload } from '@/actions/App/Http/Controllers/ProjectBackupController';
+import {
+    compare as compareDeployment,
+    download as downloadDeployment,
+    preview as previewDeployment,
+} from '@/routes/deployments';
 
 export type Revision = {
     id: string;
@@ -229,7 +234,10 @@ export default function RevisionHistory({
                             {revision.status === 'ready' && (
                                 <>
                                     <a
-                                        href={`/projects/${projectSlug}/deployments/${revision.id}/preview/`}
+                                        href={previewDeployment.url({
+                                            project: projectSlug,
+                                            deployment: revision.id,
+                                        })}
                                         target="_blank"
                                         rel="noreferrer"
                                         className="hover:bg-muted inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold"
@@ -237,14 +245,20 @@ export default function RevisionHistory({
                                         <Eye className="size-3" /> Pratinjau
                                     </a>
                                     <Link
-                                        href={`/projects/${projectSlug}/deployments/${revision.id}/compare`}
+                                        href={compareDeployment.url([
+                                            projectSlug,
+                                            revision.id,
+                                        ])}
                                         className="hover:bg-muted inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold"
                                     >
                                         <GitCompareArrows className="size-3" />{' '}
                                         Bandingkan
                                     </Link>
                                     <a
-                                        href={`/projects/${projectSlug}/deployments/${revision.id}/download`}
+                                        href={downloadDeployment.url([
+                                            projectSlug,
+                                            revision.id,
+                                        ])}
                                         className="hover:bg-muted inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold"
                                     >
                                         <Download className="size-3" /> ZIP

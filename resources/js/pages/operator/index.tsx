@@ -1,6 +1,13 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import { AlertTriangle, RefreshCcw, ServerCog, Trash2 } from 'lucide-react';
 import { useState } from 'react';
+import AccountPlanController from '@/actions/App/Http/Controllers/AccountPlanController';
+import {
+    index as operatorIndex,
+    purge as purgeProject,
+    resume as resumeProject,
+    suspend as suspendProject,
+} from '@/routes/operator';
 import { prune as prunePlatform } from '@/routes/operator/storage';
 
 type OperatorProject = {
@@ -161,7 +168,7 @@ export default function OperatorIndex({
 
     function changePlan(account: OperatorAccount, plan: string) {
         router.patch(
-            `/operator/accounts/${account.id}/plan`,
+            AccountPlanController.change.url(account.id),
             { plan },
             {
                 preserveScroll: true,
@@ -175,14 +182,14 @@ export default function OperatorIndex({
         reason: string,
     ) {
         router.patch(
-            `/operator/accounts/${account.id}/entitlement-override`,
+            AccountPlanController.setOverride.url(account.id),
             { plan, reason },
             { preserveScroll: true },
         );
     }
 
     function clearOverride(account: OperatorAccount) {
-        router.delete(`/operator/accounts/${account.id}/entitlement-override`, {
+        router.delete(AccountPlanController.clearOverride.url(account.id), {
             preserveScroll: true,
         });
     }
@@ -201,7 +208,7 @@ export default function OperatorIndex({
             return;
         }
 
-        router.delete(`/operator/projects/${project.id}`, {
+        router.delete(purgeProject.url(project.id), {
             preserveScroll: true,
         });
     }
@@ -211,7 +218,7 @@ export default function OperatorIndex({
         if (reason === '') return;
 
         router.post(
-            `/operator/projects/${project.id}/suspend`,
+            suspendProject.url(project.id),
             { reason },
             { preserveScroll: true },
         );
@@ -220,11 +227,13 @@ export default function OperatorIndex({
     function applyAuditFilter(event: React.FormEvent<HTMLFormElement>) {
         event.preventDefault();
         router.get(
-            '/operator',
-            {
-                audit_action: auditAction,
-                audit_project: auditProject,
-            },
+            operatorIndex.url({
+                query: {
+                    audit_action: auditAction,
+                    audit_project: auditProject,
+                },
+            }),
+            {},
             { preserveScroll: true, preserveState: true, replace: true },
         );
     }
@@ -603,7 +612,9 @@ export default function OperatorIndex({
                                             type="button"
                                             onClick={() =>
                                                 router.post(
-                                                    `/operator/projects/${project.id}/resume`,
+                                                    resumeProject.url(
+                                                        project.id,
+                                                    ),
                                                     {},
                                                     { preserveScroll: true },
                                                 )
@@ -652,5 +663,5 @@ export default function OperatorIndex({
 }
 
 OperatorIndex.layout = {
-    breadcrumbs: [{ title: 'Operator', href: '/operator' }],
+    breadcrumbs: [{ title: 'Operator', href: operatorIndex() }],
 };

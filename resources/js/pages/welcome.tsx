@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import AppLogoIcon from '@/components/app-logo-icon';
+import { dashboard, login, register } from '@/routes';
 
 export default function Welcome() {
     const reduceMotion = useReducedMotion();
@@ -39,7 +40,7 @@ export default function Welcome() {
                     <nav className="flex items-center gap-2 text-sm">
                         {auth.user ? (
                             <Link
-                                href="/dashboard"
+                                href={dashboard()}
                                 className="rounded-xl bg-blue-600 px-4 py-2.5 font-bold text-white shadow-sm hover:bg-blue-700"
                             >
                                 Buka dashboard
@@ -47,13 +48,13 @@ export default function Welcome() {
                         ) : (
                             <>
                                 <Link
-                                    href="/login"
+                                    href={login()}
                                     className="rounded-xl px-4 py-2.5 font-semibold hover:bg-white/70"
                                 >
                                     Masuk
                                 </Link>
                                 <Link
-                                    href="/register"
+                                    href={register()}
                                     className="rounded-xl bg-blue-600 px-4 py-2.5 font-bold text-white shadow-sm hover:bg-blue-700"
                                 >
                                     Mulai gratis
@@ -91,9 +92,7 @@ export default function Welcome() {
                             </p>
                             <div className="mt-8 flex flex-wrap items-center gap-3">
                                 <Link
-                                    href={
-                                        auth.user ? '/dashboard' : '/register'
-                                    }
+                                    href={auth.user ? dashboard() : register()}
                                     className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow-[0_14px_35px_rgba(21,94,239,.23)] transition hover:-translate-y-0.5 hover:bg-blue-700"
                                 >
                                     {auth.user
@@ -374,7 +373,7 @@ export default function Welcome() {
                                 pertamamu.
                             </p>
                             <Link
-                                href={auth.user ? '/dashboard' : '/register'}
+                                href={auth.user ? dashboard() : register()}
                                 className="mt-7 inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-bold text-blue-700 hover:bg-blue-50"
                             >
                                 Mulai meluncur <ArrowRight className="size-4" />

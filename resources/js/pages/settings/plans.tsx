@@ -1,5 +1,6 @@
 import { Head, Link } from '@inertiajs/react';
 import { ArrowLeft, Check, CreditCard } from 'lucide-react';
+import { dashboard } from '@/routes';
 
 type Plan = {
     id: string;
@@ -42,7 +43,7 @@ export default function Plans({
             <Head title="Paket akun" />
             <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-5 px-4 py-6 sm:px-6 lg:py-8">
                 <Link
-                    href="/dashboard"
+                    href={dashboard()}
                     className="text-muted-foreground inline-flex items-center gap-2 text-xs font-semibold"
                 >
                     <ArrowLeft className="size-4" /> Dashboard

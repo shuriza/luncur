@@ -1,5 +1,11 @@
 import { Head, Link, router } from '@inertiajs/react';
 import {
+    index as storageIndex,
+    inspect as inspectStorage,
+    prune as pruneStorage,
+} from '@/routes/storage';
+import { index as trashIndex } from '@/routes/trash';
+import {
     AlertTriangle,
     Database,
     HardDrive,
@@ -210,7 +216,7 @@ export default function StorageIndex({
                             type="button"
                             onClick={() =>
                                 router.post(
-                                    '/storage/inspect',
+                                    inspectStorage.url(),
                                     {},
                                     { preserveScroll: true },
                                 )
@@ -224,7 +230,7 @@ export default function StorageIndex({
                             type="button"
                             onClick={() =>
                                 router.post(
-                                    '/storage/prune',
+                                    pruneStorage.url(),
                                     {},
                                     { preserveScroll: true },
                                 )
@@ -351,7 +357,7 @@ export default function StorageIndex({
                                             luncur:purge-trash setelah jendela
                                             retensi, atau dengan{' '}
                                             <Link
-                                                href="/trash"
+                                                href={trashIndex()}
                                                 className="font-semibold text-blue-700 underline dark:text-blue-300"
                                             >
                                                 penghapusan permanen dari
@@ -371,5 +377,5 @@ export default function StorageIndex({
 }
 
 StorageIndex.layout = {
-    breadcrumbs: [{ title: 'Penyimpanan', href: '/storage' }],
+    breadcrumbs: [{ title: 'Penyimpanan', href: storageIndex() }],
 };
