@@ -357,6 +357,82 @@ ke penyedia pembayaran tanpa mengikat domain model pada provider tertentu.
 
 ---
 
+## Batch 9 — Fondasi pengujian
+
+**Status:** selesai. Factory untuk seluruh 15 model, unit test murni untuk logika
+keputusan, guard struktural (model tanpa factory, action audit tanpa label, path
+rute hardcoded di frontend). Dua bug nyata ditemukan dan diperbaiki: filter
+`draft` dasbor ikut menghitung proyek ditangguhkan, dan diff revisi melaporkan
+file yang baru ditambah/dihapus sebagai "biner atau terlalu besar".
+
+**Catatan:** gate coverage numerik tidak dapat ditegakkan di lingkungan ini —
+tidak ada pcov maupun xdebug terpasang. Sebagai gantinya ditambahkan gate
+struktural yang benar-benar bisa dijalankan.
+
+---
+
+## Batch 10 — Permukaan UI yang hilang
+
+**Status:** selesai. Entry point Operator (hanya bila gate `operate` mengizinkan)
+dan Penyimpanan di sidebar, Paket di nav settings, tombol purge permanen di
+panel operator, redirect tab Anggota, penghapusan komponen/layout mati, dan
+perbaikan link mati.
+
+---
+
+## Batch 11 — Kontrak rute di frontend
+
+**Status:** selesai. Seluruh URL aplikasi dibangun lewat helper Wayfinder;
+`FrontendRouteUsageTest` menolak path literal aplikasi di frontend.
+
+---
+
+## Batch 12 — Lapisan billing provider-neutral
+
+**Status:** selesai. `App\Contracts\CheckoutProvider` + `App\Billing\ManualCheckoutProvider`
+(bawaan: mencatat permintaan upgrade untuk operator, tanpa transaksi),
+`POST /settings/plans/checkout`, dan halaman Paket akun yang menampilkan aksi
+nyata atau tidak menampilkan aksi sama sekali bila provider tidak dikonfigurasi.
+
+**Belum dipilih:** provider pembayaran sesungguhnya. Menambahkannya berarti
+menulis satu kelas yang mengimplementasikan kontrak dan mendaftarkannya di
+`LUNCUR_CHECKOUT_PROVIDER`; `SubscriptionService` dan `EntitlementResolver`
+tidak berubah.
+
+---
+
+## Batch 13 — Skala dan retensi
+
+**Status:** selesai. `SiteDeploymentService` 1.325 → 495 baris, dipecah ke lima
+kolaborator (arsip, planner, committer, snapshot, aset) dengan API publik yang
+sama. `ProjectTrafficDay` model + factory, `luncur:prune-traffic` terjadwal, dan
+migrasi index untuk query panas (reaper, sampah, audit).
+
+---
+
+## Batch 14 — Observability
+
+**Status:** selesai. `App\Support\ActivityActions` menjadi kosakata tunggal
+activity log; label dikirim server-side sehingga tidak ada action yang tampil
+sebagai identifier. `luncur:doctor` melaporkan kesehatan antrean (umur revisi
+tertahan, heartbeat basi, revisi gagal). `Operation::STATUS_FAILED` kini ditulis
+dan kunci yang gagal bersifat terminal.
+
+---
+
+## Batch 15 — Kebersihan
+
+**Status:** selesai. Anggota mati dihapus (`CustomDomain::challengeToken`,
+`Project::isMemberOf`, `StorageQuotaService::limit`). `Project::customPublicUrl`
+dipakai, bukan dihapus: halaman proyek kini menautkan alamat domain terverifikasi
+bila ada. Seeder dibatasi ke lingkungan lokal/pengujian.
+
+**Sengaja tidak dikerjakan:** `chisel.php` / `chisel-paths.php` dan
+`install:features` adalah scaffolding starter-kit yang menghapus dirinya sendiri;
+menghapusnya bukan keputusan refactor.
+
+---
+
 ## Urutan rekomendasi
 
 ```text
@@ -369,8 +445,23 @@ Batch 1 Data lifecycle
           └── Batch 7 Production operations
 
 Batch 8 Billing
-  menunggu entitlement dan audit stabil
+  └── Batch 12 Checkout provider-neutral (provider asli belum dipilih)
+
+Batch 9 Test foundation
+   ├── Batch 10 UI surface
+   ├── Batch 11 Wayfinder contract
+   └── Batch 13 Scale ──► Batch 14 Observability
+                              └── Batch 15 Cleanup
 ```
+
+## Status terkini
+
+Batch 1–15 selesai. Test: 384 test / 2595 asersi. PHPStan 0 error. Pint,
+`vp check`, `tsc --noEmit`, dan build produksi bersih.
+
+Yang belum ada dan tetap di luar cakupan: provider pembayaran nyata, sertifikat
+TLS di dalam aplikasi, dan pengujian browser otomatis (proyek tidak memasang
+runner JS).
 
 ## Definisi selesai per batch
 

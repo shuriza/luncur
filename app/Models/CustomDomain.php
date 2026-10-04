@@ -75,11 +75,6 @@ class CustomDomain extends Model
         ];
     }
 
-    public function challengeToken(): string
-    {
-        return hash('sha256', $this->verification_token);
-    }
-
     public function originUrl(?string $path = null): string
     {
         $suffix = $path === null || $path === '' ? '/' : '/'.ltrim($path, '/');

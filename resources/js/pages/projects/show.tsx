@@ -103,6 +103,8 @@ type Project = {
     isSuspended: boolean;
     suspensionReason: string | null;
     publicUrl: string;
+    /** Preferred address when a verified custom host exists, else null. */
+    customPublicUrl: string | null;
     previewUrl: string;
     workingDeploymentId: string | null;
     publishedRelease: {
@@ -922,7 +924,7 @@ export default function ProjectShow({
                             <Copy className="size-3.5" /> Salin URL
                         </button>
                         <a
-                            href={project.publicUrl}
+                            href={project.customPublicUrl ?? project.publicUrl}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold"

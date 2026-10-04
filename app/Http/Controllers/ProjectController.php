@@ -111,6 +111,11 @@ class ProjectController extends Controller
                 'isSuspended' => $project->isSuspended(),
                 'suspensionReason' => $project->suspension_reason,
                 'publicUrl' => $project->publicUrl(),
+                // The address to hand a visitor. When a verified custom host
+                // exists it is the preferred one; otherwise it is the slug URL.
+                // Without this the dashboard only ever advertised the slug even
+                // for a project that answers on its own domain.
+                'customPublicUrl' => $project->customPublicUrl(),
                 'previewUrl' => route('projects.preview', $project),
                 'workingDeploymentId' => $project->working_deployment_id,
                 'publishedRelease' => $this->releaseSummary($project->publishedRelease),
