@@ -2,8 +2,10 @@
 
 namespace App\Models;
 
+use Database\Factories\SubscriptionEventFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -21,7 +23,8 @@ use Illuminate\Database\Eloquent\Model;
 #[Fillable(['provider', 'event_id', 'processed_at'])]
 class SubscriptionEvent extends Model
 {
-    use HasUlids;
+    /** @use HasFactory<SubscriptionEventFactory> */
+    use HasFactory, HasUlids;
 
     /** @return array{processed_at: 'datetime'} */
     protected function casts(): array

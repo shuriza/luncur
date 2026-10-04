@@ -2,8 +2,10 @@
 
 namespace App\Models;
 
+use Database\Factories\ReleaseFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -21,7 +23,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 #[Fillable(['deployment_id', 'actor_id', 'configuration', 'action', 'note'])]
 class Release extends Model
 {
-    use HasUlids;
+    /** @use HasFactory<ReleaseFactory> */
+    use HasFactory, HasUlids;
 
     /** @return array{configuration: 'array'} */
     protected function casts(): array

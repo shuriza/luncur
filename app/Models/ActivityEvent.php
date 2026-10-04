@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use Database\Factories\ActivityEventFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -18,6 +20,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 #[Fillable(['project_id', 'actor_id', 'action', 'details'])]
 class ActivityEvent extends Model
 {
+    /** @use HasFactory<ActivityEventFactory> */
+    use HasFactory;
+
     /** @return array{details: 'array'} */
     protected function casts(): array
     {

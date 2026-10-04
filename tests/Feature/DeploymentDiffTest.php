@@ -196,4 +196,118 @@ class DeploymentDiffTest extends TestCase
             ->get(route('deployments.diff', [$project, $second]).'?base='.$first->id)
             ->assertSessionHasErrors('path');
     }
+
+    /**
+     * A file above the byte budget is never read into memory, so the diff
+     * degrades to a summary instead of loading an unbounded payload.
+     */
+    public function test_a_file_above_the_byte_budget_falls_back_to_a_summary(): void
+    {
+        $owner = User::factory()->create();
+        $project = app(ProjectService::class)->create($owner, 'Besar', 'besar');
+        $service = app(SiteDeploymentService::class);
+        $padding = str_repeat('a', DeploymentDiffService::MAX_DIFF_BYTES + 1);
+
+        $first = $service->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Home</h1>',
+            'besar.txt' => $padding."\n",
+        ]));
+        $second = $service->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Home</h1>',
+            'besar.txt' => $padding."tambahan\n",
+        ]));
+
+        $diff = app(DeploymentDiffService::class)->diff($project, $first, $second, 'besar.txt');
+
+        $this->assertSame('modified', $diff['status']);
+        $this->assertSame('summary', $diff['mode']);
+        $this->assertNotNull($diff['reason']);
+        $this->assertSame([], $diff['lines']);
+    }
+
+    /**
+     * A file with too many lines is not diffed line by line: the quadratic
+     * table would grow without bound.
+     */
+    public function test_a_file_above_the_line_budget_falls_back_to_a_summary(): void
+    {
+        $owner = User::factory()->create();
+        $project = app(ProjectService::class)->create($owner, 'Panjang', 'panjang');
+        $service = app(SiteDeploymentService::class);
+        $lines = str_repeat("baris\n", DeploymentDiffService::MAX_DIFF_LINES + 1);
+
+        $first = $service->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Home</h1>',
+            'panjang.txt' => $lines,
+        ]));
+        $second = $service->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Home</h1>',
+            'panjang.txt' => "atas\n".$lines,
+        ]));
+
+        $diff = app(DeploymentDiffService::class)->diff($project, $first, $second, 'panjang.txt');
+
+        $this->assertSame('modified', $diff['status']);
+        $this->assertSame('summary', $diff['mode']);
+        $this->assertNotNull($diff['reason']);
+        $this->assertSame([], $diff['lines']);
+    }
+
+    /**
+     * Added and removed files are classified from the file list and diffed
+     * against empty content, so a brand-new file is not reported as unreadable
+     * merely because it is absent on the other side.
+     */
+    public function test_added_and_removed_files_are_classified_from_the_file_list(): void
+    {
+        $owner = User::factory()->create();
+        $project = app(ProjectService::class)->create($owner, 'Tambah', 'tambah');
+        $service = app(SiteDeploymentService::class);
+
+        $first = $service->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Home</h1>',
+            'hapus.txt' => "akan dihapus\n",
+        ]));
+        $second = $service->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Home</h1>',
+            'baru.txt' => "baru ditambahkan\n",
+        ]));
+
+        $diff = app(DeploymentDiffService::class);
+
+        $added = $diff->diff($project, $first, $second, 'baru.txt');
+        $this->assertSame('added', $added['status']);
+        $this->assertSame('text', $added['mode']);
+        $this->assertSame([''], $added['beforeLines'], 'An absent side is empty content, which splits to one empty line.');
+        $this->assertSame(['baru ditambahkan', ''], $added['afterLines']);
+
+        $removed = $diff->diff($project, $first, $second, 'hapus.txt');
+        $this->assertSame('removed', $removed['status']);
+        $this->assertSame('text', $removed['mode']);
+        $this->assertSame(['akan dihapus', ''], $removed['beforeLines']);
+        $this->assertSame([''], $removed['afterLines']);
+    }
+
+    /**
+     * A file that is binary on the side where it exists is still a summary,
+     * even though the other side is absent.
+     */
+    public function test_an_added_binary_file_still_falls_back_to_a_summary(): void
+    {
+        $owner = User::factory()->create();
+        $project = app(ProjectService::class)->create($owner, 'Biner baru', 'biner-baru');
+        $service = app(SiteDeploymentService::class);
+
+        $first = $service->deployUpload($project, $owner, $this->zipUpload(['index.html' => '<h1>Home</h1>']));
+        $second = $service->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Home</h1>',
+            'gambar.bin' => "\x00\x01\x02",
+        ]));
+
+        $diff = app(DeploymentDiffService::class)->diff($project, $first, $second, 'gambar.bin');
+
+        $this->assertSame('added', $diff['status']);
+        $this->assertSame('summary', $diff['mode']);
+        $this->assertNotNull($diff['reason']);
+    }
 }

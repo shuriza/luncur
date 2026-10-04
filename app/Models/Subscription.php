@@ -2,8 +2,10 @@
 
 namespace App\Models;
 
+use Database\Factories\SubscriptionFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
@@ -30,7 +32,8 @@ use Illuminate\Support\Carbon;
 #[Fillable(['user_id', 'provider', 'customer_id', 'subscription_id', 'plan', 'status', 'current_period_end', 'grace_ends_at', 'canceled_at'])]
 class Subscription extends Model
 {
-    use HasUlids;
+    /** @use HasFactory<SubscriptionFactory> */
+    use HasFactory, HasUlids;
 
     public const STATUS_ACTIVE = 'active';
 

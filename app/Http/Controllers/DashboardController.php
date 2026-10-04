@@ -47,7 +47,7 @@ class DashboardController extends Controller
                     ->orWhere('slug', 'like', "%{$query}%");
             }))
             ->when($status === 'published', fn ($inner) => $inner->whereNotNull('published_release_id')->whereNull('suspended_at'))
-            ->when($status === 'draft', fn ($inner) => $inner->whereNull('published_release_id'))
+            ->when($status === 'draft', fn ($inner) => $inner->whereNull('published_release_id')->whereNull('suspended_at'))
             ->when($status === 'suspended', fn ($inner) => $inner->whereNotNull('suspended_at'));
 
         match ($sort) {
@@ -90,7 +90,7 @@ class DashboardController extends Controller
             'stats' => [
                 'projects' => $user->projects()->count(),
                 'published' => $user->projects()->whereNotNull('published_release_id')->whereNull('suspended_at')->count(),
-                'draft' => $user->projects()->whereNull('published_release_id')->count(),
+                'draft' => $user->projects()->whereNull('published_release_id')->whereNull('suspended_at')->count(),
                 'deployments' => $user->projects()->withCount('deployments')->get()->sum('deployments_count'),
                 'storageBytes' => $this->storageUsage($user->id),
                 'storageLimit' => app(AccountPlanService::class)->storageLimit($user),

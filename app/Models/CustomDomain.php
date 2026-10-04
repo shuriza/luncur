@@ -2,8 +2,10 @@
 
 namespace App\Models;
 
+use Database\Factories\CustomDomainFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
@@ -26,7 +28,8 @@ use Illuminate\Support\Carbon;
 #[Fillable(['project_id', 'host', 'verification_token'])]
 class CustomDomain extends Model
 {
-    use HasUlids;
+    /** @use HasFactory<CustomDomainFactory> */
+    use HasFactory, HasUlids;
 
     public const STATUS_PENDING = 'pending';
 

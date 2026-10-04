@@ -3,8 +3,10 @@
 namespace App\Models;
 
 use App\Services\ProjectAccessService;
+use Database\Factories\ProjectFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -27,7 +29,8 @@ use Illuminate\Support\Carbon;
 #[Fillable(['name', 'slug', 'working_deployment_id', 'published_release_id', 'configuration'])]
 class Project extends Model
 {
-    use HasUlids, SoftDeletes;
+    /** @use HasFactory<ProjectFactory> */
+    use HasFactory, HasUlids, SoftDeletes;
 
     /** @return array{configuration: 'array', suspended_at: 'datetime'} */
     protected function casts(): array
