@@ -2,12 +2,15 @@
 
 namespace Tests\Feature;
 
-use App\Models\ActivityEvent;
 use App\Jobs\ProcessDeploymentJob;
+use App\Models\ActivityEvent;
 use App\Models\ApiToken;
 use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\User;
+use App\Services\DeploymentArchiveService;
+use App\Services\DeploymentCommitter;
+use App\Services\DeploymentFilePlanner;
 use App\Services\DnsTxtResolver;
 use App\Services\ProjectAccessService;
 use App\Services\ProjectService;
@@ -227,7 +230,7 @@ class OperationsTest extends TestCase
 
         // The first attempt hits a transient fault; the second one is handed the
         // same archive, which is the whole point of asking for a retry.
-        $service = new class extends SiteDeploymentService
+        $service = new class(app(DeploymentArchiveService::class), app(DeploymentFilePlanner::class), app(DeploymentCommitter::class)) extends SiteDeploymentService
         {
             public int $calls = 0;
 
@@ -1553,7 +1556,6 @@ class OperationsTest extends TestCase
         $this->actingAs($intruder)->get(route('operator.index'))->assertForbidden();
     }
 
-
     public function test_only_an_operator_can_change_an_account_plan(): void
     {
         config(['luncur.operator_emails' => ['operator@example.test']]);
@@ -1616,6 +1618,7 @@ class OperationsTest extends TestCase
                 ->where('audit.data.0.action', 'api_token_created')
                 ->where('audit.data.0.details.token', '[REDACTED]'));
     }
+
     /**
      * Scoping the owner's view must not scope the operator panel: seeing every
      * tenant's leftovers is the whole point of that surface.

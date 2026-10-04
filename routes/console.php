@@ -1,5 +1,6 @@
 <?php
 
+use App\Console\Commands\PruneTrafficCommand;
 use App\Console\Commands\PurgeTrashCommand;
 use App\Console\Commands\ReapDeploymentsCommand;
 use Illuminate\Foundation\Inspiring;
@@ -26,4 +27,11 @@ Schedule::command(ReapDeploymentsCommand::class)
 // decision, so the window comes from configuration.
 Schedule::command(PurgeTrashCommand::class)
     ->dailyAt('03:30')
+    ->withoutOverlapping();
+
+// Aggregated traffic older than the analytics window is unreachable, so this
+// only reclaims space. It runs off the hour to avoid colliding with the trash
+// sweep on a single-threaded scheduler.
+Schedule::command(PruneTrafficCommand::class)
+    ->dailyAt('04:10')
     ->withoutOverlapping();

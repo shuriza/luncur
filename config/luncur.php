@@ -88,4 +88,13 @@ return [
     | and configures its credentials; no other code changes.
     */
     'checkout_provider' => env('LUNCUR_CHECKOUT_PROVIDER', ManualCheckoutProvider::class),
+
+    /*
+    | How long aggregated public traffic is kept, in days.
+    |
+    | Analytics only ever reads 7, 30, or 90 days, so older rows are dead
+    | weight that grows forever. `luncur:prune-traffic` removes rows older than
+    | this; the default of 400 days keeps a full year of history with margin.
+    */
+    'traffic_retention_days' => (int) env('LUNCUR_TRAFFIC_RETENTION_DAYS', 400),
 ];
