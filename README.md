@@ -237,8 +237,10 @@ dapat dihitung beberapa kali.
 
 Paket akun membatasi proyek dan penyimpanan: `starter` 5 proyek/1 GB, `studio`
 25 proyek/5 GB, dan `legacy` untuk akun yang sudah ada (10 GB). Kolaborasi
-tersedia pada Studio. Operator menetapkan paket; penyedia pembayaran belum
-dikonfigurasi, jadi tidak ada pembelian atau perpanjangan otomatis.
+tersedia pada Studio. Operator menetapkan paket, dan pemilik akun dapat memulai
+perubahan paket dari halaman **Paket akun**: tanpa penyedia pembayaran
+dikonfigurasi, ini mencatat permintaan perubahan untuk ditinjau operator, bukan
+melakukan transaksi. Lihat [Entitlement dan batas pembayaran](#entitlement-dan-batas-pembayaran).
 
 ---
 

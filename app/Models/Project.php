@@ -88,11 +88,6 @@ class Project extends Model
         return $this->hasMany(ProjectMember::class);
     }
 
-    public function isMemberOf(User $user): bool
-    {
-        return $this->members()->where('user_id', $user->id)->exists();
-    }
-
     /** @return HasMany<ProjectInvitation, $this> */
     public function invitations(): HasMany
     {
