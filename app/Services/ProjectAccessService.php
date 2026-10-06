@@ -8,6 +8,7 @@ use App\Models\CustomDomain;
 use App\Models\PreviewShare;
 use App\Models\Project;
 use App\Models\User;
+use App\Notifications\AccountNotifier;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -159,6 +160,8 @@ class ProjectAccessService
         ])->save();
 
         $this->record($project, $actor, 'domain_verified', ['host' => $domain->host]);
+
+        app(AccountNotifier::class)->domainVerified($project, $domain->host);
 
         return $domain;
     }

@@ -7,6 +7,7 @@ use App\Models\ActivityEvent;
 use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\User;
+use App\Notifications\AccountNotifier;
 use App\Support\DeploymentRules;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -117,9 +118,10 @@ class DeploymentCommitter
     ): Deployment {
         $finalDirectory = null;
         $moved = false;
+        $deployment = null;
 
         try {
-            return DB::transaction(function () use (
+            $deployment = DB::transaction(function () use (
                 $project,
                 $actor,
                 $staging,
@@ -267,6 +269,18 @@ class DeploymentCommitter
 
             throw $exception;
         }
+
+        /*
+         * Warn about storage only after the revision is committed, so the
+         * percentage reflects what is actually stored. Reading the quota here
+         * rather than at the call site covers every revision path at once.
+         */
+        $owner = $project->user;
+        if ($owner instanceof User) {
+            app(AccountNotifier::class)->storageNearlyFullFor($owner);
+        }
+
+        return $deployment;
     }
 
     public function directory(Project $project, Deployment $deployment): string

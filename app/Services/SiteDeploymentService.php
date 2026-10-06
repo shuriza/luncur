@@ -7,6 +7,7 @@ use App\Models\Deployment;
 use App\Models\DeploymentFile;
 use App\Models\Project;
 use App\Models\User;
+use App\Notifications\AccountNotifier;
 use App\Support\DeploymentRules;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -201,6 +202,10 @@ class SiteDeploymentService
             'reserved_size' => 0,
             'heartbeat_at' => null,
         ])->save();
+
+        // Every failed revision funnels through here, so this is the single
+        // place that can tell the owner their upload did not make it.
+        app(AccountNotifier::class)->deploymentFailed($deployment, $reason);
     }
 
     /**

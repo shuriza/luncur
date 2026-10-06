@@ -624,7 +624,12 @@ terjangkau test HTTP biasa.
 
 ## Batch 22 — Kelengkapan notifikasi email
 
-**Status:** rencana. Membutuhkan SMTP nyata untuk berguna.
+**Status:** selesai. `App\Notifications\AccountNotifier` menjadi satu tempat
+keputusan notifikasi owner: revisi gagal (dipanggil dari `failDeployment`, funnel
+tunggal semua kegagalan), domain terverifikasi, dan penyimpanan hampir penuh
+(kolom `users.storage_warned_at` menjaganya sekali per pelanggaran ambang, dan
+dibersihkan saat penggunaan turun lagi). Notifikasi tidak memuat token atau
+rahasia; test `OwnerNotificationsTest`.
 
 ### Tujuan
 

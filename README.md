@@ -659,7 +659,8 @@ pernah dilanggar:
 dikonfigurasi sebelum dipakai publik:
 
 - **SMTP nyata.** Bawaan `MAIL_MAILER=log` hanya menulis ke berkas; password
-  reset, verifikasi email, dan undangan anggota tidak akan terkirim.
+  reset, verifikasi email, undangan anggota, notifikasi revisi gagal, domain
+  terverifikasi, dan peringatan penyimpanan hampir penuh tidak akan terkirim.
 - **HTTPS + `SESSION_SECURE_COOKIE=true`**, dan `APP_DEBUG=false`.
 - **Worker antrean + scheduler** bila `LUNCUR_QUEUE_DEPLOYMENTS` diaktifkan,
   dengan `retry_after` lebih besar dari timeout job.
