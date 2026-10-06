@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Project;
+use App\Services\DeploymentWebhookService;
 use App\Services\ProjectReleaseService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -42,5 +43,27 @@ class ProjectConfigurationController extends Controller
         );
 
         return back()->with('success', 'Pengaturan rilis disimpan sebagai rilis baru.');
+    }
+
+    public function updateWebhook(Request $request, Project $project): RedirectResponse
+    {
+        Gate::authorize('manageSettings', $project);
+
+        $validated = $request->validate([
+            'webhook_url' => ['nullable', 'string', 'max:2048'],
+        ]);
+
+        app(DeploymentWebhookService::class)->register($project, $validated['webhook_url'] ?? null);
+
+        return back()->with('success', 'URL webhook disimpan.');
+    }
+
+    public function rotateWebhookSecret(Request $request, Project $project): RedirectResponse
+    {
+        Gate::authorize('manageSettings', $project);
+
+        $secret = app(DeploymentWebhookService::class)->rotateSecret($project);
+
+        return back()->with('webhook_secret', $secret)->with('success', 'Secret webhook diperbarui.');
     }
 }

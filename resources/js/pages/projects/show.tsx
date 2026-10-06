@@ -64,7 +64,9 @@ import {
     destroy as deleteProject,
     show as projectShow,
     update as updateProject,
+    webhook as projectWebhook,
 } from '@/routes/projects';
+import { rotate as rotateWebhook } from '@/routes/projects/webhook';
 import { download as downloadAnalytics } from '@/routes/projects/analytics';
 import { configuration as projectConfiguration } from '@/routes/projects';
 import {
@@ -121,6 +123,8 @@ type Project = {
     canUpdate: boolean;
     canPublish: boolean;
     isOwner: boolean;
+    webhookUrl: string | null;
+    hasWebhookSecret: boolean;
 };
 
 type SelectedFile = {
@@ -333,6 +337,9 @@ export default function ProjectShow({
         not_found: project.configuration.not_found ?? '',
         redirects: project.configuration.redirects ?? [],
         base_version: project.lockVersion,
+    });
+    const webhook = useForm({
+        webhook_url: project.webhookUrl ?? '',
     });
     const memberInvite = useForm({
         email: '',
@@ -601,6 +608,25 @@ export default function ProjectShow({
         configure.post(projectConfiguration.url(project.id), {
             preserveScroll: true,
         });
+    }
+
+    function saveWebhook(event: FormEvent) {
+        event.preventDefault();
+        webhook.post(projectWebhook.url(project.id), { preserveScroll: true });
+    }
+
+    function rotateWebhookSecret() {
+        if (
+            window.confirm(
+                'Membuat secret baru akan menghentikan verifikasi konsumen sampai mereka memakai secret baru. Lanjutkan?',
+            )
+        ) {
+            router.post(
+                rotateWebhook.url(project.id),
+                {},
+                { preserveScroll: true, onError: notifyFailure },
+            );
+        }
     }
 
     async function copyUrl() {
@@ -1981,6 +2007,87 @@ export default function ProjectShow({
                                     ? 'Publikasikan dulu'
                                     : 'Simpan pengaturan rilis'}
                             </button>
+                        </form>
+
+                        <form
+                            onSubmit={saveWebhook}
+                            className="luncur-card space-y-4 rounded-2xl p-5 xl:col-span-2"
+                        >
+                            <h2 className="text-sm font-bold">
+                                Webhook deployment
+                            </h2>
+                            <p className="text-muted-foreground text-xs leading-relaxed">
+                                Luncur mengirim POST bertanda tangan ke URL ini
+                                saat sebuah revisi selesai dipublikasikan atau
+                                gagal. Isi body ditandatangani dengan
+                                HMAC-SHA256 pada header{' '}
+                                <span className="font-mono">
+                                    X-Luncur-Signature
+                                </span>{' '}
+                                (<span className="font-mono">sha256=…</span>).
+                                Gunakan ini sebagai alternatif polling di
+                                pipeline CI. Kosongkan untuk mematikan.
+                            </p>
+                            <div>
+                                <label
+                                    htmlFor="webhook-url"
+                                    className="mb-1.5 block text-xs font-semibold"
+                                >
+                                    URL callback
+                                </label>
+                                <input
+                                    id="webhook-url"
+                                    value={webhook.data.webhook_url}
+                                    onChange={(event) =>
+                                        webhook.setData(
+                                            'webhook_url',
+                                            event.target.value,
+                                        )
+                                    }
+                                    placeholder="https://ci.example.test/hooks/luncur"
+                                    autoCapitalize="none"
+                                    spellCheck={false}
+                                    className="w-full rounded-lg border px-3 py-2 font-mono text-sm"
+                                />
+                                <p className="text-muted-foreground mt-1 text-[10px]">
+                                    Harus http atau https, dan tidak boleh
+                                    mengarah ke alamat internal atau lokal.
+                                </p>
+                                {webhook.errors.webhook_url && (
+                                    <p className="mt-1 text-xs text-red-600">
+                                        {webhook.errors.webhook_url}
+                                    </p>
+                                )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                    type="submit"
+                                    disabled={webhook.processing}
+                                    className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+                                >
+                                    Simpan webhook
+                                </button>
+                                {project.hasWebhookSecret && (
+                                    <button
+                                        type="button"
+                                        onClick={rotateWebhookSecret}
+                                        className="rounded-xl border px-4 py-2.5 text-sm font-semibold"
+                                    >
+                                        Buat ulang secret
+                                    </button>
+                                )}
+                            </div>
+                            {flash.webhookSecret && (
+                                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950/40">
+                                    <p className="text-xs font-semibold">
+                                        Secret baru — salin sekarang, tidak akan
+                                        ditampilkan lagi.
+                                    </p>
+                                    <code className="mt-1 block font-mono text-xs break-all">
+                                        {flash.webhookSecret}
+                                    </code>
+                                </div>
+                            )}
                         </form>
 
                         <div className="luncur-card space-y-3 rounded-2xl border-red-200 p-5 xl:col-span-2 dark:border-red-900">

@@ -24,6 +24,8 @@ use Illuminate\Support\Carbon;
  * @property array{routing: string, not_found: string|null, redirects?: list<array{from: string, to: string, status: int}>}|null $configuration
  * @property Carbon|null $suspended_at
  * @property string|null $suspension_reason
+ * @property string|null $webhook_url
+ * @property string|null $webhook_secret
  * @property Carbon|null $deleted_at
  */
 #[Fillable(['name', 'slug', 'working_deployment_id', 'published_release_id', 'configuration'])]

@@ -15,6 +15,7 @@ declare module '@inertiajs/core' {
                 success: string | null;
                 error: string | null;
                 shareUrl: string | null;
+                webhookSecret: string | null;
             };
             sidebarOpen: boolean;
             [key: string]: unknown;

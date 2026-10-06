@@ -206,6 +206,7 @@ class SiteDeploymentService
         // Every failed revision funnels through here, so this is the single
         // place that can tell the owner their upload did not make it.
         app(AccountNotifier::class)->deploymentFailed($deployment, $reason);
+        app(DeploymentWebhookService::class)->dispatch($deployment);
     }
 
     /**
