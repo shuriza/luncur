@@ -661,7 +661,14 @@ membuka aplikasi.
 
 ## Batch 23 — Kedalaman analitik lalu lintas
 
-**Status:** rencana, opsional.
+**Status:** sudah terpenuhi sebelum batch ini (tidak ada perubahan kode). Pemilih
+rentang 7/30/90 hari dan daftar halaman teratas sudah ada di
+`ProjectTrafficService::summary()` dan UI statistik; query tetap terindeks dan
+`luncur:prune-traffic` membuang data di luar jendela retensi.
+
+**Sengaja tidak dikerjakan:** referrer. Analitik Luncur memang tidak
+mengumpulkan IP, cookie, referrer, atau data pengenal (lihat README); menambah
+referrer akan melanggar keputusan privasi itu.
 
 ### Tujuan
 
@@ -718,13 +725,18 @@ dengan 23 kapan saja. Alasan: 16/17/22 murah dan langsung menaikkan kualitas;
 
 ## Status terkini
 
-Batch 1–15 selesai; Batch 16–23 baru berupa rencana (belum dikerjakan). Test:
-384 test / 2595 asersi. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan
-build produksi bersih.
+Batch 1–17, 19, 22, 23 selesai. Batch 18 (provider pembayaran), 20 (object
+storage), dan 21 (uji browser) **ditunda dengan sengaja**: masing-masing
+membutuhkan keputusan atau infrastruktur yang tidak ada di lingkungan ini
+(kredensial provider pembayaran, endpoint S3/MinIO untuk diuji, dan persetujuan
+menambah dependency runner browser). Ketiganya bukan pekerjaan mekanis —
+Batch 20 khususnya menyentuh 105 pemakaian primitif filesystem lokal di 13
+service, termasuk `rename()` atomik yang tidak punya padanan langsung di object
+storage. Mengerjakannya tanpa uji nyata hanya akan menghasilkan kode tak
+terverifikasi.
 
-Yang belum ada dan tetap di luar cakupan: provider pembayaran nyata, sertifikat
-TLS di dalam aplikasi, dan pengujian browser otomatis (proyek tidak memasang
-runner JS) — tiga hal ini kini diusulkan sebagai Batch 18/20/21.
+Test: 404 test / 2664 asersi. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`,
+dan build produksi bersih.
 
 ## Definisi selesai per batch
 
