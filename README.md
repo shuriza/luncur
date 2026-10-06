@@ -555,6 +555,13 @@ LUNCUR_REQUIRE_EMAIL_VERIFICATION=
 LUNCUR_QUEUE_DEPLOYMENTS=false
 ```
 
+**Bahasa.** Luncur hanya menyajikan satu bahasa, Indonesia
+(`APP_LOCALE=id`). Seluruh pesan validasi, autentikasi, dan paginasi disediakan
+di `lang/id`; tidak ada katalog `lang/en`, sehingga tidak ada string pengguna
+yang diam-diam jatuh ke bahasa Inggris. `APP_FALLBACK_LOCALE` disamakan ke `id`.
+Menambahkan bahasa lain berarti menambah katalog `lang/<kode>` dan mengekstrak
+string UI — pekerjaan yang sengaja belum dilakukan.
+
 ---
 
 ## Penyimpanan dan cadangan
@@ -638,11 +645,11 @@ pcov maupun xdebug, jadi ambang coverage numerik tidak dapat ditegakkan di sini;
 penjaga berikut bisa, dan masing-masing menjaga invarian yang benar-benar
 pernah dilanggar:
 
-| Penjaga | Menolak |
-| --- | --- |
-| `ModelFactoryCoverageTest` | model baru tanpa factory |
-| `FrontendRouteUsageTest` | path rute aplikasi yang ditulis manual di frontend |
-| `ActivityActionCatalogueTest` | action audit tanpa label di `ActivityActions` |
+| Penjaga                       | Menolak                                            |
+| ----------------------------- | -------------------------------------------------- |
+| `ModelFactoryCoverageTest`    | model baru tanpa factory                           |
+| `FrontendRouteUsageTest`      | path rute aplikasi yang ditulis manual di frontend |
+| `ActivityActionCatalogueTest` | action audit tanpa label di `ActivityActions`      |
 
 ---
 
