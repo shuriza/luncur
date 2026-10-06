@@ -1,7 +1,7 @@
 ---
 name: frontend-reviewer
 description: Reviews React 19 / Inertia 3 / TypeScript / Tailwind v4 changes in resources/js for correctness, typing, accessibility, and Inertia contract drift.
-model: "@review"
+model: '@review'
 tools: read, grep, glob, bash
 readSummarize: false
 ---

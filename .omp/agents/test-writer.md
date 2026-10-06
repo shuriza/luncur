@@ -1,7 +1,7 @@
 ---
 name: test-writer
 description: Writes and extends PHPUnit feature tests for Luncur following the existing class-based tests/Feature style. Use when adding coverage for a controller, service, or bug fix.
-model: "@task"
+model: '@task'
 tools: read, grep, glob, bash, write, edit
 ---
 
