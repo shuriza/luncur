@@ -433,6 +433,233 @@ menghapusnya bukan keputusan refactor.
 
 ---
 
+## Batch 16 — Hardening header HTTP
+
+**Status:** rencana.
+
+### Tujuan
+
+Menutup celah header keamanan pada respons aplikasi tanpa mengganggu sandbox CSP
+yang sudah dipakai konten yang disajikan.
+
+### Pekerjaan
+
+- Tambahkan middleware header keamanan untuk respons aplikasi (bukan konten):
+    - `Content-Security-Policy` untuk Inertia/Vite;
+    - `Strict-Transport-Security` (hanya saat HTTPS);
+    - `X-Content-Type-Options: nosniff`;
+    - `X-Frame-Options` / `frame-ancestors`;
+    - `Referrer-Policy`;
+    - `Permissions-Policy`.
+- Pastikan CSP sandbox konten yang disajikan tidak tertimpa.
+- Laporkan konfigurasi produksi yang relevan lewat `luncur:doctor`.
+
+### Acceptance criteria
+
+- Respons web dan API memuat header yang diharapkan; test menangkapnya.
+- Halaman Inertia tetap berfungsi (tidak ada aset yang diblokir CSP).
+- Konten yang disajikan tetap tanpa `allow-same-origin` seperti sebelumnya.
+- Header tidak muncul ganda pada respons konten.
+
+### Bukan scope
+
+- WAF atau rate limiting tambahan.
+- CSP reporting endpoint eksternal.
+
+---
+
+## Batch 17 — Keputusan lokalisasi
+
+**Status:** rencana.
+
+### Tujuan
+
+Menghilangkan ambiguitas `APP_LOCALE=id` dengan `APP_FALLBACK_LOCALE=en` sementara
+UI dan pesan aplikasi berbahasa Indonesia tanpa lapisan terjemahan.
+
+### Pekerjaan
+
+- Putuskan satu arah: Indonesia-saja (hapus kebingungan fallback) atau
+  ekstraksi string ke `lang/id` dan `lang/en`.
+- Bila ekstraksi: pindahkan string pengguna dari controller, validasi, dan
+  komponen React ke katalog terjemahan.
+- Samakan pesan validasi/error dengan katalog bila arahnya ekstraksi.
+
+### Acceptance criteria
+
+- Tidak ada locale yang mengklaim dukungan yang tidak ada.
+- Bila ekstraksi: tidak ada string pengguna yang tersisa hardcoded pada jalur
+  yang dipindahkan; test menangkap kunci terjemahan yang hilang.
+
+### Bukan scope
+
+- Bahasa selain Indonesia/Inggris.
+
+---
+
+## Batch 18 — Provider pembayaran nyata
+
+**Status:** rencana. Bergantung pada Batch 12 (kontrak sudah tersedia).
+
+### Tujuan
+
+Mengaktifkan checkout nyata dengan menulis satu implementasi kontrak, tanpa
+mengubah `SubscriptionService` atau `EntitlementResolver`.
+
+### Pekerjaan
+
+- Pilih provider (mis. Midtrans/Xendit untuk pasar ID, atau Stripe).
+- Implementasikan `App\Contracts\CheckoutProvider` dan daftarkan lewat
+  `LUNCUR_CHECKOUT_PROVIDER`.
+- Verifikasi signature webhook provider dan jaga idempotensi.
+- Uji di sandbox provider: upgrade, gagal bayar, pembatalan.
+
+### Acceptance criteria
+
+- Webhook provider asli dapat diulang tanpa menggandakan perubahan.
+- Paket efektif berubah hanya setelah pembayaran terkonfirmasi.
+- Tidak ada payment secret atau data kartu yang disimpan aplikasi.
+
+### Bukan scope
+
+- Invoice generator sebelum provider ditentukan.
+- Menyimpan data kartu.
+
+---
+
+## Batch 19 — Webhook keluar untuk pipeline CI
+
+**Status:** rencana. Melengkapi Batch 4 yang saat ini hanya polling.
+
+### Tujuan
+
+Memberi pipeline sinyal push saat revisi selesai atau gagal, sebagai alternatif
+polling.
+
+### Pekerjaan
+
+- Daftarkan URL callback per project dengan tanda tangan.
+- Kirim event saat revisi mencapai `ready` atau `failed`.
+- Kebijakan retry aman dan idempotent.
+- Cegah SSRF ke alamat internal/lokal.
+
+### Acceptance criteria
+
+- Signature diverifikasi konsumen; replay tidak menggandakan efek.
+- Callback ke alamat internal ditolak dengan alasan yang jelas.
+- Kegagalan callback tidak mengubah status revisi.
+
+### Bukan scope
+
+- Arbitrary webhook execution (sudah di luar cakupan Batch 4).
+
+---
+
+## Batch 20 — Dukungan object storage (S3)
+
+**Status:** rencana. Prasyarat skala horizontal.
+
+### Tujuan
+
+Melepas ketergantungan pada disk lokal sehingga banyak instance dapat berbagi
+artefak dan disk lokal tidak menjadi titik penuh.
+
+### Pekerjaan
+
+- Abstraksi disk penyimpanan pada service yang saat ini memanggil
+  `Storage::disk('local')` secara langsung.
+- Migrasi/kompatibilitas path untuk instalasi yang sudah berjalan.
+- Sesuaikan health check, backup/restore, dan `luncur:doctor` untuk disk
+  non-lokal.
+
+### Acceptance criteria
+
+- Deploy, preview, dan penyajian konten bekerja di atas disk non-lokal.
+- Backup/restore tetap menghasilkan project yang dapat disajikan.
+- Doctor melaporkan status disk yang benar.
+
+### Bukan scope
+
+- CDN di depan object storage.
+
+---
+
+## Batch 21 — Uji browser otomatis
+
+**Status:** rencana.
+
+### Tujuan
+
+Menutup celah "tidak ada runner JS" untuk jalur yang paling berisiko dan tidak
+terjangkau test HTTP biasa.
+
+### Pekerjaan
+
+- Pasang runner browser (mis. Playwright atau Pest browser).
+- Uji isolasi sandbox CSP: `document.cookie` dan `localStorage` harus melempar
+  `SecurityError` pada konten yang disajikan.
+- Uji penyajian domain kustom dan alur editor kritis.
+
+### Acceptance criteria
+
+- Uji browser berjalan di CI lokal dan menangkap regresi sandbox.
+- Uji tidak bergantung pada data produksi.
+
+### Bukan scope
+
+- Visual regression testing lintas peramban.
+
+---
+
+## Batch 22 — Kelengkapan notifikasi email
+
+**Status:** rencana. Membutuhkan SMTP nyata untuk berguna.
+
+### Tujuan
+
+Memberi tahu pemilik project pada peristiwa yang saat ini hanya terlihat bila
+membuka aplikasi.
+
+### Pekerjaan
+
+- Notifikasi deploy gagal, domain terverifikasi, dan kuota mendekati penuh.
+- Hormati preferensi bila kelak ditambahkan.
+
+### Acceptance criteria
+
+- Peristiwa memicu notifikasi sekali, bukan berulang.
+- Notifikasi tidak memuat token atau rahasia.
+
+### Bukan scope
+
+- Push notification atau saluran selain email.
+
+---
+
+## Batch 23 — Kedalaman analitik lalu lintas
+
+**Status:** rencana, opsional.
+
+### Tujuan
+
+Membuat agregat `ProjectTrafficDay` lebih berguna tanpa menambah beban query.
+
+### Pekerjaan
+
+- Tambahkan top halaman/referrer dan pemilih rentang waktu di UI.
+- Jaga query tetap terindeks.
+
+### Acceptance criteria
+
+- Halaman statistik menampilkan rentang waktu tanpa memperlambat dasbor.
+- Prune tetap membuang data yang tidak terjangkau.
+
+### Bukan scope
+
+- Analitik pihak ketiga.
+
+---
+
 ## Urutan rekomendasi
 
 ```text
@@ -452,16 +679,29 @@ Batch 9 Test foundation
    ├── Batch 11 Wayfinder contract
    └── Batch 13 Scale ──► Batch 14 Observability
                               └── Batch 15 Cleanup
+
+Batch 16 Headers ──► Batch 17 Locale decision
+Batch 22 Notifications (butuh SMTP)
+Batch 12 Checkout ──► Batch 18 Payment provider
+Batch 4 API CI ──► Batch 19 Outbound webhook
+Batch 7 Ops ──► Batch 20 Object storage (prasyarat skala horizontal)
+Batch 21 Browser tests
+Batch 23 Traffic depth (opsional)
 ```
+
+Urutan pengerjaan yang disarankan: **16 → 17 → 22 → 18 → 19 → 20 → 21**,
+dengan 23 kapan saja. Alasan: 16/17/22 murah dan langsung menaikkan kualitas;
+18/19 bergantung keputusan bisnis; 20/21 investasi besar.
 
 ## Status terkini
 
-Batch 1–15 selesai. Test: 384 test / 2595 asersi. PHPStan 0 error. Pint,
-`vp check`, `tsc --noEmit`, dan build produksi bersih.
+Batch 1–15 selesai; Batch 16–23 baru berupa rencana (belum dikerjakan). Test:
+384 test / 2595 asersi. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan
+build produksi bersih.
 
 Yang belum ada dan tetap di luar cakupan: provider pembayaran nyata, sertifikat
 TLS di dalam aplikasi, dan pengujian browser otomatis (proyek tidak memasang
-runner JS).
+runner JS) — tiga hal ini kini diusulkan sebagai Batch 18/20/21.
 
 ## Definisi selesai per batch
 
