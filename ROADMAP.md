@@ -476,7 +476,12 @@ yang sudah dipakai konten yang disajikan.
 
 ## Batch 17 — Keputusan lokalisasi
 
-**Status:** rencana.
+**Status:** selesai. Arah dipilih: **Indonesia-saja**. `lang/id/{auth,passwords,
+pagination,validation}.php` ditambahkan (katalog validasi lengkap, parity kunci
+dengan berkas framework), `lang/en` dihapus, `APP_FALLBACK_LOCALE` disamakan ke
+`id`, dan dua flash message yang masih berbahasa Inggris diterjemahkan. Test
+`LocalizationTest` menolak katalog `lang/en`, memverifikasi string framework
+selesai dalam bahasa Indonesia, dan menjaga parity kunci.
 
 ### Tujuan
 
