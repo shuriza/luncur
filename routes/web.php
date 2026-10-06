@@ -106,6 +106,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('deployments.unpublish');
     Route::post('projects/{project}/configuration', [ProjectConfigurationController::class, 'update'])
         ->name('projects.configuration');
+    Route::post('projects/{project}/webhook', [ProjectConfigurationController::class, 'updateWebhook'])
+        ->name('projects.webhook');
+    Route::post('projects/{project}/webhook/rotate', [ProjectConfigurationController::class, 'rotateWebhookSecret'])
+        ->name('projects.webhook.rotate');
     Route::get('projects/{project}/deployments/{deployment}/download', [DeploymentController::class, 'download'])
         ->name('deployments.download');
     Route::get('projects/{project}/deployments/{deployment}/backup', [ProjectBackupController::class, 'download'])

@@ -126,6 +126,10 @@ class ProjectController extends Controller
                 'canPublish' => Gate::allows('publish', $project),
                 'isOwner' => $project->user_id === $request->user()->id,
                 'canManageSettings' => Gate::allows('manageSettings', $project),
+                // The secret is only ever shown to a manager, and only the fact
+                // that one exists — never the value itself in a page payload.
+                'webhookUrl' => $project->webhook_url,
+                'hasWebhookSecret' => $project->webhook_secret !== null,
             ],
             'team' => [
                 'members' => $project->members()->with('user:id,name,email')->orderBy('created_at')->get()->map(fn (ProjectMember $member): array => [

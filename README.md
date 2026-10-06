@@ -376,6 +376,40 @@ ditolak dengan `422` dan pesan agar memakai kunci baru, bukan diputar ulang
 sebagai sukses (yang akan melaporkan revisi yang tidak pernah ada) dan bukan
 pula dijalankan ulang diam-diam.
 
+### Webhook keluar (alternatif polling)
+
+Selain polling, sebuah proyek dapat mendaftarkan **URL callback** di
+**Pengaturan proyek → Webhook deployment**. Saat sebuah revisi selesai
+dipublikasikan atau gagal, Luncur mengirim `POST` ke URL itu:
+
+```http
+POST /hooks/luncur HTTP/1.1
+Content-Type: application/json
+X-Luncur-Event: deployment.ready
+X-Luncur-Signature: sha256=<hmac>
+
+{"event":"deployment.ready","project":{"id":"…","slug":"…","name":"…"},
+ "deployment":{"id":"…","status":"ready","source":"upload","file_count":12,
+ "total_size":204800,"failure_reason":null,"published_at":"…"},
+ "occurred_at":"…"}
+```
+
+Signature adalah `HMAC-SHA256` atas **body mentah** dengan secret webhook
+proyek. Verifikasi di sisi konsumen, dan **jangan** pakai nilai yang sudah
+di-parse:
+
+```bash
+expected=$(printf '%s' "$RAW_BODY" | openssl dgst -sha256 -hmac "$LUNCUR_WEBHOOK_SECRET" | awk '{print $2}')
+[ "sha256=$expected" = "$HTTP_X_LUNCUR_SIGNATURE" ] || exit 1
+```
+
+Pengiriman berjalan di antrean, sehingga konsumen yang lambat tidak menunda
+deployment; kegagalan pengiriman **tidak** mengubah status revisi. Secret
+ditampilkan sekali saat dibuat dan dapat dibuat ulang dari UI. Untuk keamanan,
+URL ditolak bila bukan `http`/`https` atau bila mengarah ke alamat internal,
+loopback, atau link-local — diperiksa saat didaftarkan **dan** diperiksa ulang
+saat dikirim, karena DNS dapat berubah di antara keduanya.
+
 ---
 
 ## Panel operator

@@ -540,7 +540,14 @@ mengubah `SubscriptionService` atau `EntitlementResolver`.
 
 ## Batch 19 — Webhook keluar untuk pipeline CI
 
-**Status:** rencana. Melengkapi Batch 4 yang saat ini hanya polling.
+**Status:** selesai. `App\Services\DeploymentWebhookService` + job
+`SendDeploymentWebhook` mengirim POST bertanda tangan HMAC-SHA256
+(`X-Luncur-Signature`) saat revisi selesai atau gagal, dipanggil dari
+`DeploymentCommitter` dan `failDeployment`. URL disimpan per proyek
+(`projects.webhook_url`/`webhook_secret`), divalidasi saat didaftarkan dan
+diperiksa ulang saat dikirim; alamat internal/lokal dan skema non-http(s)
+ditolak (guard SSRF). UI pengaturan proyek menambah kartu webhook dengan rotasi
+secret. Test `DeploymentWebhookTest`.
 
 ### Tujuan
 

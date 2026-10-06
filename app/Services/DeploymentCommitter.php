@@ -280,6 +280,10 @@ class DeploymentCommitter
             app(AccountNotifier::class)->storageNearlyFullFor($owner);
         }
 
+        // Tell a registered pipeline the revision is ready. Queued, so a slow
+        // consumer cannot delay the commit that already happened.
+        app(DeploymentWebhookService::class)->dispatch($deployment);
+
         return $deployment;
     }
 
