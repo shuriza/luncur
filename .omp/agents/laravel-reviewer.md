@@ -1,7 +1,7 @@
 ---
 name: laravel-reviewer
 description: Reviews PHP/Laravel changes in this Luncur codebase for correctness, security, and framework-version accuracy. Use after editing controllers, models, routes, policies, or migrations.
-model: "@review"
+model: '@review'
 tools: read, grep, glob, bash, ast_grep
 readSummarize: false
 ---
@@ -19,6 +19,7 @@ Focus, in priority order:
 5. **Tests** — note missing coverage for the changed behavior; the suite is Pest/PHPUnit under `tests/`.
 
 Output format:
+
 - One finding per bullet: `path:line — severity (blocker/major/minor) — problem — concrete fix`.
 - End with a one-line verdict: `APPROVE`, `APPROVE WITH NITS`, or `CHANGES REQUIRED`.
 - If you find nothing in a category, say so explicitly rather than padding.

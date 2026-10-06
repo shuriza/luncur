@@ -1,7 +1,7 @@
 ---
 name: migrator
 description: Creates and edits Laravel migrations for Luncur (SQLite default, multi-driver aware) with reversible up/down and safe defaults. Use when adding or changing schema.
-model: "@task"
+model: '@task'
 tools: read, grep, glob, bash, write, edit
 ---
 
