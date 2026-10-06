@@ -33,6 +33,7 @@ class DoctorCommand extends Command
     {
         $this->checkEnvironment();
         $this->checkUrl();
+        $this->checkSecurityHeaders();
         $this->checkMail();
         $this->checkQueue();
         $this->checkDatabase();
@@ -125,6 +126,33 @@ class DoctorCommand extends Command
             config('session.secure') === true
                 ? 'Cookie sesi hanya lewat HTTPS'
                 : 'SESSION_SECURE_COOKIE belum aktif; cookie sesi bisa terkirim lewat HTTP',
+        );
+    }
+
+    private function checkSecurityHeaders(): void
+    {
+        $url = (string) config('app.url');
+        $secure = str_starts_with($url, 'https://');
+        $debug = (bool) config('app.debug');
+
+        // HSTS is emitted only over TLS, so an insecure APP_URL means browsers
+        // never receive it — the same condition the middleware checks.
+        $this->add(
+            'Header keamanan',
+            $secure ? 'ok' : 'warn',
+            $secure
+                ? 'CSP, HSTS, nosniff, frame-ancestors aktif'
+                : 'HSTS tidak dikirim karena APP_URL belum HTTPS',
+        );
+
+        // A permissive CSP that allows inline scripts is weakened further by
+        // debug output; worth an operator's attention, not a failure.
+        $this->add(
+            'CSP & debug',
+            $debug ? 'warn' : 'ok',
+            $debug
+                ? 'APP_DEBUG=true — pesan galat dapat membocorkan detail internal'
+                : 'APP_DEBUG=false',
         );
     }
 

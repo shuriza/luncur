@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\AddSecurityHeaders;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\EnsureVerifiedWhenRequired;
 use App\Http\Middleware\HandleAppearance;
@@ -15,6 +16,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
@@ -50,14 +52,20 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
 
         /*
+         * Three prepended middleware, outermost first:
+         *
+         * AddSecurityHeaders runs last so it covers every response that leaves
+         * the application — including ones produced by an exception handler or
+         * by the host router below.
+         *
          * The custom-domain router reads the request host, so it must run after
          * the forwarded headers have been trusted. Prepended on its own it ran
          * before TrustProxies, which meant a request forwarded by a real proxy
          * was seen with the proxy's host and no custom domain ever resolved.
-         * Both are prepended together so TrustProxies stays ahead of it while
-         * the host router still runs before everything else.
+         * Keeping TrustProxies ahead of it lets the host router still run
+         * before everything else.
          */
-        $middleware->prepend([TrustProxies::class, ServeVerifiedCustomDomain::class]);
+        $middleware->prepend([AddSecurityHeaders::class, TrustProxies::class, ServeVerifiedCustomDomain::class]);
         $middleware->web(append: [
             HandleAppearance::class,
             HandleInertiaRequests::class,

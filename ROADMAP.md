@@ -435,7 +435,13 @@ menghapusnya bukan keputusan refactor.
 
 ## Batch 16 — Hardening header HTTP
 
-**Status:** rencana.
+**Status:** selesai. `App\Http\Middleware\AddSecurityHeaders` dipasang global
+(terluar) dan menambahkan CSP, `X-Content-Type-Options`, `X-Frame-Options`,
+`Referrer-Policy`, `Permissions-Policy`, serta HSTS hanya saat HTTPS. Respons
+konten yang disajikan dikenali dari direktif `sandbox` dan dilewati, sehingga
+kebijakan sandbox dan kemampuan di-embed pratinjau tidak berubah. Baris
+`Header keamanan` dan `CSP & debug` ditambahkan ke `luncur:doctor`; test
+`SecurityHeadersTest`.
 
 ### Tujuan
 
