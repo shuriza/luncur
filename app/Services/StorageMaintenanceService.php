@@ -256,17 +256,13 @@ class StorageMaintenanceService
      * @return array{
      *     candidates: list<array{id: string, size: int, reason: string}>,
      *     reclaimable: int,
-     *     protected: int
+     *     protected: int,
+     *     total: int
      * }
      */
     public function retentionPlan(Project $project): array
     {
-        $protectedIds = $project->releases()->pluck('deployment_id')->all();
-        $protectedIds[] = $project->working_deployment_id;
-        $protectedIds = array_merge(
-            $protectedIds,
-            $project->previewShares()->whereNull('revoked_at')->pluck('deployment_id')->all(),
-        );
+        $protectedIds = $this->protectedDeploymentIds($project);
 
         $candidates = [];
         $reclaimable = 0;
@@ -291,7 +287,55 @@ class StorageMaintenanceService
             'candidates' => $candidates,
             'reclaimable' => $reclaimable,
             'protected' => $protected,
+            'total' => count($candidates) + $protected,
+            'unreferenced' => count($candidates),
         ];
+    }
+
+    /**
+     * Build the plan from aggregate figures instead of loading every revision.
+     *
+     * The storage page lists many projects and only ever displays the counts —
+     * never the candidate *list* — so it supplies them from aggregate queries
+     * and avoids loading every revision of every project just to read integers.
+     * `unreferenced` is the figure the list renders; `candidates` stays empty
+     * because the list view has no place to show it.
+     *
+     * @return array{
+     *     candidates: list<array{id: string, size: int, reason: string}>,
+     *     reclaimable: int,
+     *     protected: int,
+     *     total: int,
+     *     unreferenced: int
+     * }
+     */
+    public function retentionPlanFromCounts(int $total, int $reclaimable, int $protected, int $unreferenced): array
+    {
+        return [
+            'candidates' => [],
+            'reclaimable' => $reclaimable,
+            'protected' => $protected,
+            'total' => $total,
+            'unreferenced' => $unreferenced,
+        ];
+    }
+
+    /**
+     * Deployment ids that must never be reclaimed: every release, the working
+     * copy, and any live preview share.
+     *
+     * @return list<string>
+     */
+    public function protectedDeploymentIds(Project $project): array
+    {
+        $protectedIds = $project->releases()->pluck('deployment_id')->all();
+        $protectedIds[] = $project->working_deployment_id;
+        $protectedIds = array_merge(
+            $protectedIds,
+            $project->previewShares()->whereNull('revoked_at')->pluck('deployment_id')->all(),
+        );
+
+        return array_values(array_filter($protectedIds, fn ($id): bool => $id !== null));
     }
 
     /**

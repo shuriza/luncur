@@ -30,19 +30,32 @@ class AccountNotifier
     public function storageNearlyFull(User $user, float $percent): void
     {
         if ($percent < self::STORAGE_WARNING_PERCENT) {
+            // Back below the line: clear the marker so a later crossing warns
+            // again. Written through the query builder so it does not depend on
+            // how stale this in-memory model is.
             if ($user->storage_warned_at !== null) {
-                $user->forceFill(['storage_warned_at' => null])->save();
+                User::whereKey($user->id)->update(['storage_warned_at' => null]);
+                $user->storage_warned_at = null;
             }
 
             return;
         }
 
-        if ($user->storage_warned_at !== null) {
+        /*
+         * Claim the warning atomically. Two revisions can commit at once, and
+         * each would see an unset marker if the check and the write were
+         * separate — both would then email the owner for one crossing. Only the
+         * request whose conditional update actually changed a row sends.
+         */
+        $claimed = User::whereKey($user->id)
+            ->whereNull('storage_warned_at')
+            ->update(['storage_warned_at' => now()]);
+
+        if ($claimed !== 1) {
             return;
         }
 
         $user->notify(new StorageNearlyFullNotification($percent));
-        $user->forceFill(['storage_warned_at' => now()])->save();
     }
 
     public function deploymentFailed(Deployment $deployment, string $reason): void
@@ -84,5 +97,27 @@ class AccountNotifier
     {
         $summary = app(StorageQuotaService::class)->summaryFor($user);
         $this->storageNearlyFull($user, $summary['percent']);
+    }
+
+    /**
+     * Re-evaluate the marker after usage drops, without ever sending.
+     *
+     * Freeing space (purging a project, deleting revisions) is not followed by
+     * a commit, so without this the marker set at the first crossing would stay
+     * and suppress the warning at the next one. It only clears: dropping back
+     * below the line is not itself a warning.
+     */
+    public function refreshStorageWarning(User $user): void
+    {
+        if ($user->storage_warned_at === null) {
+            return;
+        }
+
+        $summary = app(StorageQuotaService::class)->summaryFor($user);
+
+        if ($summary['percent'] < self::STORAGE_WARNING_PERCENT) {
+            User::whereKey($user->id)->update(['storage_warned_at' => null]);
+            $user->storage_warned_at = null;
+        }
     }
 }

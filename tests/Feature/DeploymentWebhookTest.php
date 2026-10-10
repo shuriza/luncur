@@ -7,6 +7,7 @@ use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\User;
 use App\Services\DeploymentWebhookService;
+use App\Services\ProjectMembershipService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -113,6 +114,54 @@ class DeploymentWebhookTest extends TestCase
         });
     }
 
+    /**
+     * A consumer that answers with a redirect must not be able to steer the
+     * request into the internal network — the SSRF guard only proves the first
+     * URL is safe, and Guzzle follows redirects by default.
+     */
+    public function test_a_redirecting_consumer_is_not_followed(): void
+    {
+        Http::fake([
+            'https://ci.example.test/*' => Http::response('', 302, ['Location' => 'http://169.254.169.254/latest/meta-data']),
+            'http://169.254.169.254/*' => Http::response('should never be reached', 200),
+        ]);
+
+        $owner = User::factory()->create(['plan' => 'legacy']);
+        $project = Project::factory()->for($owner)->create();
+        app(DeploymentWebhookService::class)->register($project, 'https://ci.example.test/hooks');
+
+        $deployment = Deployment::factory()->for($project)->create(['actor_id' => $owner->id]);
+
+        try {
+            (new SendDeploymentWebhook($deployment->id))->handle();
+            $this->fail('A 302 should be treated as a failed delivery.');
+        } catch (\RuntimeException) {
+            // expected
+        }
+
+        // The internal address is never contacted.
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '169.254.169.254'));
+    }
+
+    /**
+     * A transient failure must throw so the queue retries it. `$this->fail()`
+     * would mark the job permanently failed on the first bad response.
+     */
+    public function test_a_rejected_delivery_throws_so_the_queue_can_retry(): void
+    {
+        Http::fake(['https://ci.example.test/*' => Http::response('busy', 503)]);
+
+        $owner = User::factory()->create(['plan' => 'legacy']);
+        $project = Project::factory()->for($owner)->create();
+        app(DeploymentWebhookService::class)->register($project, 'https://ci.example.test/hooks');
+
+        $deployment = Deployment::factory()->for($project)->create(['actor_id' => $owner->id]);
+
+        $this->expectException(\RuntimeException::class);
+
+        (new SendDeploymentWebhook($deployment->id))->handle();
+    }
+
     public function test_dispatch_is_queued_and_skipped_when_no_url_is_set(): void
     {
         Queue::fake();
@@ -129,6 +178,37 @@ class DeploymentWebhookTest extends TestCase
         app(DeploymentWebhookService::class)->dispatch($deployment);
 
         Queue::assertPushed(SendDeploymentWebhook::class, 1);
+    }
+
+    /**
+     * The callback URL can embed a provider secret, and a viewer can read the
+     * project page, so it must not reach a member who cannot manage settings.
+     */
+    public function test_the_callback_url_is_only_exposed_to_a_manager(): void
+    {
+        $owner = User::factory()->create(['plan' => 'studio']);
+        $project = Project::factory()->for($owner)->create();
+        app(DeploymentWebhookService::class)->register($project, 'https://ci.example.test/hooks');
+
+        $this->actingAs($owner)
+            ->get(route('projects.show', $project))
+            ->assertInertia(fn ($page) => $page
+                ->component('projects/show')
+                ->where('project.webhookUrl', 'https://ci.example.test/hooks')
+                ->where('project.hasWebhookSecret', true));
+
+        $email = 'viewer@example.test';
+        $invitation = app(ProjectMembershipService::class)->invite($project, $owner, $email, 'viewer');
+        $viewer = User::factory()->create(['email' => $email]);
+        app(ProjectMembershipService::class)->accept($viewer, $invitation['token']);
+
+        $this->actingAs($viewer)
+            ->get(route('projects.show', $project))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->component('projects/show')
+                ->where('project.webhookUrl', null)
+                ->where('project.hasWebhookSecret', false));
     }
 
     public function test_the_secret_can_be_rotated(): void

@@ -35,6 +35,7 @@ type RetentionPlan = {
     candidates: Array<{ id: string; size: number; reason: string }>;
     reclaimable: number;
     protected: number;
+    unreferenced: number;
 };
 
 type ProjectUsage = {
@@ -345,10 +346,9 @@ export default function StorageIndex({
                                         </span>
                                     </div>
                                     <p className="text-muted-foreground mt-1.5 text-[11px]">
-                                        {project.retention.candidates.length ===
-                                        0
+                                        {project.retention.unreferenced === 0
                                             ? 'Semua revisi masih dirujuk rilis, ruang kerja, atau link aktif.'
-                                            : `${project.retention.candidates.length} revisi tidak dirujuk (${formatBytes(project.retention.reclaimable)}). Tidak ada yang menghapus satu revisi saja: ruang itu baru bebas bila proyeknya dihapus.`}
+                                            : `${project.retention.unreferenced} revisi tidak dirujuk (${formatBytes(project.retention.reclaimable)}). Tidak ada yang menghapus satu revisi saja: ruang itu baru bebas bila proyeknya dihapus.`}
                                     </p>
                                     {project.isTrashed && (
                                         <p className="text-muted-foreground mt-1 text-[10px]">
