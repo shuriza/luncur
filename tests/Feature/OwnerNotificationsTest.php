@@ -10,6 +10,7 @@ use App\Notifications\DeploymentFailedNotification;
 use App\Notifications\DomainVerifiedNotification;
 use App\Notifications\StorageNearlyFullNotification;
 use App\Services\ProjectAccessService;
+use App\Services\ProjectService;
 use App\Services\SiteDeploymentService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Notification;
@@ -121,5 +122,28 @@ class OwnerNotificationsTest extends TestCase
 
         Notification::assertSentToTimes($owner, StorageNearlyFullNotification::class, 1);
         $this->assertNotNull($owner->fresh()->storage_warned_at);
+    }
+
+    /**
+     * Freeing space by purging a project must clear the marker, or the warning
+     * at the *next* crossing would be suppressed by a marker set at the last.
+     */
+    public function test_purging_a_project_clears_the_storage_warning_marker(): void
+    {
+        Notification::fake();
+
+        $owner = User::factory()->create(['plan' => 'legacy']);
+        $project = Project::factory()->for($owner)->create();
+        Deployment::factory()->for($project)->create([
+            'actor_id' => $owner->id,
+            'total_size' => 9 * 1024 * 1024 * 1024,
+        ]);
+
+        app(AccountNotifier::class)->storageNearlyFullFor($owner->fresh());
+        $this->assertNotNull($owner->fresh()->storage_warned_at);
+
+        app(ProjectService::class)->purge($project->fresh());
+
+        $this->assertNull($owner->fresh()->storage_warned_at);
     }
 }

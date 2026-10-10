@@ -1481,6 +1481,34 @@ class OperationsTest extends TestCase
     }
 
     /**
+     * The page lists many projects, so its figures come from aggregates rather
+     * than a full `retentionPlan()` per project. That optimisation must still
+     * report the same count the full plan would — a page that always claims
+     * "every revision is referenced" would silently mislead the owner.
+     */
+    public function test_the_storage_page_reports_unreferenced_revisions_from_aggregates(): void
+    {
+        $owner = User::factory()->create(['plan' => 'legacy']);
+        $project = $this->makeProject($owner, 'Agregat', 'agregat');
+        $deployments = app(SiteDeploymentService::class);
+
+        // One orphaned revision, then the working copy: the orphan is the only
+        // one the page should count.
+        $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Satu</h1>'));
+        $deployments->deployUpload($project, $owner, $this->htmlUpload('<h1>Dua</h1>'));
+
+        $full = app(StorageMaintenanceService::class)->retentionPlan($project->refresh());
+
+        $this->actingAs($owner)->get(route('storage.index'))
+            ->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->component('storage/index')
+                ->where('projects.0.retention.unreferenced', $full['unreferenced'])
+                ->where('projects.0.retention.reclaimable', $full['reclaimable'])
+                ->where('projects.0.deployments', 2));
+    }
+
+    /**
      * Deletion is two-stage. A live project reaching the permanent-purge route
      * is a mistake, not a request to destroy it in one step.
      */

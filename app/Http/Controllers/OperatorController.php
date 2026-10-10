@@ -54,6 +54,10 @@ class OperatorController extends Controller
             'projects' => Project::query()
                 ->withTrashed()
                 ->with('user:id,name,email')
+                // Counted in the same query: calling `deployments()->count()`
+                // inside the map below ran one COUNT per project, up to a
+                // hundred extra round-trips on every panel load.
+                ->withCount('deployments')
                 ->latest('updated_at')
                 ->limit(100)
                 ->get()
@@ -68,7 +72,7 @@ class OperatorController extends Controller
                     'isTrashed' => $project->trashed(),
                     'reason' => $project->suspension_reason,
                     'suspendedAt' => $project->suspended_at?->toIso8601String(),
-                    'deployments' => $project->deployments()->count(),
+                    'deployments' => $project->deployments_count,
                 ]),
             'accounts' => User::query()
                 ->withCount('projects')

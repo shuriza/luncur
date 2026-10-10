@@ -41,7 +41,20 @@ class StorageController extends Controller
     public function index(Request $request): Response
     {
         $user = $request->user();
-        $projects = $user->projects()->withTrashed()->orderBy('name')->get();
+
+        /*
+         * Every figure the page shows is aggregated in the listing query.
+         * `projectUsage()`, `deployments()->count()`, and `retentionPlan()` were
+         * each called once per project inside the map below, so a fifty-project
+         * account issued well over a hundred extra queries — and `retentionPlan`
+         * loaded every revision of every project just to read two integers.
+         */
+        $projects = $user->projects()
+            ->withTrashed()
+            ->withSum('deployments as usage_bytes', 'total_size')
+            ->withCount('deployments')
+            ->orderBy('name')
+            ->get();
 
         return Inertia::render('storage/index', [
             'quota' => $this->quota->summary($user),
@@ -49,15 +62,31 @@ class StorageController extends Controller
             // Counts from the last inspect/prune, flashed by the redirect. A
             // full scan on every page load would be far too expensive.
             'maintenance' => $request->session()->get('maintenance'),
-            'projects' => $projects->map(fn (Project $project): array => [
-                'id' => $project->id,
-                'name' => $project->name,
-                'slug' => $project->slug,
-                'isTrashed' => $project->trashed(),
-                'usage' => $this->quota->projectUsage($project),
-                'deployments' => $project->deployments()->count(),
-                'retention' => $this->maintenance->retentionPlan($project),
-            ]),
+            'projects' => $projects->map(function (Project $project): array {
+                $protected = $this->maintenance->protectedDeploymentIds($project);
+
+                return [
+                    'id' => $project->id,
+                    'name' => $project->name,
+                    'slug' => $project->slug,
+                    'isTrashed' => $project->trashed(),
+                    'usage' => (int) ($project->usage_bytes ?? 0),
+                    'deployments' => (int) $project->deployments_count,
+                    'retention' => $this->maintenance->retentionPlanFromCounts(
+                        total: (int) $project->deployments_count,
+                        // Summed and counted in the database: the previous
+                        // version loaded every revision of the project just to
+                        // read two integers.
+                        reclaimable: (int) $project->deployments()
+                            ->whereNotIn('id', $protected)
+                            ->sum('total_size'),
+                        protected: count($protected),
+                        unreferenced: (int) $project->deployments()
+                            ->whereNotIn('id', $protected)
+                            ->count(),
+                    ),
+                ];
+            }),
         ]);
     }
 

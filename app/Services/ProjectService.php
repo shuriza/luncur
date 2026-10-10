@@ -7,6 +7,7 @@ use App\Models\ActivityEvent;
 use App\Models\Project;
 use App\Models\ProjectSlug;
 use App\Models\User;
+use App\Notifications\AccountNotifier;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -91,10 +92,18 @@ class ProjectService
      */
     public function purge(Project $project): void
     {
+        // Captured before the row disappears: the owner's storage marker may
+        // need clearing once this project's bytes are gone.
+        $owner = $project->user;
+
         DB::transaction(function () use ($project): void {
             ProjectSlug::query()->where('project_id', $project->id)->delete();
             $project->forceDelete();
         });
+
+        if ($owner instanceof User) {
+            app(AccountNotifier::class)->refreshStorageWarning($owner);
+        }
     }
 
     /**

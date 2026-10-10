@@ -13,13 +13,14 @@ use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
+use RuntimeException;
 
 /**
  * Delivers a signed deployment event to a project's registered callback URL.
  *
  * Queued so a slow or dead consumer cannot delay the deployment itself. A
- * non-2xx response is treated as a delivery failure and retried by the queue;
- * the deployment's own status is never affected.
+ * non-2xx response throws, which lets the queue retry; the deployment's own
+ * status is never affected.
  */
 class SendDeploymentWebhook implements ShouldQueue
 {
@@ -47,14 +48,15 @@ class SendDeploymentWebhook implements ShouldQueue
         }
 
         // Re-check at send time: DNS can have changed since registration, and
-        // "safe when saved" is not the same as "safe now".
+        // "safe when saved" is not the same as "safe now". A blocked target is
+        // terminal — retrying would not make it safe — so this returns instead
+        // of throwing.
         try {
             app(DeploymentWebhookService::class)->assertDeliverable($url);
         } catch (ValidationException $exception) {
             Log::warning('Deployment webhook blocked by safety check', [
                 'project' => $project->id,
                 'deployment' => $deployment->id,
-                'url' => $url,
             ]);
 
             return;
@@ -81,7 +83,15 @@ class SendDeploymentWebhook implements ShouldQueue
 
         $signature = hash_hmac('sha256', $payload, (string) $project->webhook_secret);
 
+        /*
+         * Redirects are not followed. The guard above only proves the *initial*
+         * URL is safe; a consumer that answers `302 Location: http://169.254.169.254/`
+         * would otherwise redirect this request into the internal network, and
+         * Guzzle follows redirects by default. A 3xx is therefore a failed
+         * delivery, not something to chase.
+         */
         $response = Http::timeout(10)
+            ->withoutRedirecting()
             ->withHeaders([
                 'Content-Type' => 'application/json',
                 'X-Luncur-Signature' => 'sha256='.$signature,
@@ -97,9 +107,9 @@ class SendDeploymentWebhook implements ShouldQueue
                 'status' => $response->status(),
             ]);
 
-            // Fail the job so the queue retries it; a persistent failure is
-            // recorded on the operation rather than silently dropped.
-            $this->fail("Webhook ditolak dengan status {$response->status()}.");
+            // Throwing is what makes the queue honour `$tries`. `$this->fail()`
+            // would mark the job failed permanently on the first bad response.
+            throw new RuntimeException("Webhook ditolak dengan status {$response->status()}.");
         }
     }
 }

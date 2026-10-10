@@ -735,8 +735,21 @@ service, termasuk `rename()` atomik yang tidak punya padanan langsung di object
 storage. Mengerjakannya tanpa uji nyata hanya akan menghasilkan kode tak
 terverifikasi.
 
-Test: 404 test / 2664 asersi. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`,
+Test: 409 test / 2705 asersi. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`,
 dan build produksi bersih.
+
+## Audit & perbaikan (di luar batch)
+
+Audit read-only atas kode Batch 16–23 menemukan delapan isu yang kemudian
+diperbaiki: SSRF webhook lewat redirect (kini redirect tidak diikuti), retry job
+webhook yang tidak pernah jalan (`$this->fail()` diganti `throw`), klaim penanda
+`storage_warned_at` yang tidak atomik, penanda yang tidak dibersihkan saat ruang
+dibebaskan (kini dibersihkan di `ProjectService::purge`), N+1 di panel operator
+dan halaman penyimpanan, serta `webhook_url` yang sebelumnya ikut terkirim ke
+peran `viewer` dan ditulis utuh ke log. Satu temuan audit (NPE `published_at`)
+dinyatakan salah dan tidak diubah. Dua temuan hardening yang tersisa (deteksi
+konten via substring `sandbox`, normalisasi IP alternatif pada guard SSRF)
+didokumentasikan sebagai pekerjaan lanjutan.
 
 ## Definisi selesai per batch
 
