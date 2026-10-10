@@ -747,9 +747,12 @@ webhook yang tidak pernah jalan (`$this->fail()` diganti `throw`), klaim penanda
 dibebaskan (kini dibersihkan di `ProjectService::purge`), N+1 di panel operator
 dan halaman penyimpanan, serta `webhook_url` yang sebelumnya ikut terkirim ke
 peran `viewer` dan ditulis utuh ke log. Satu temuan audit (NPE `published_at`)
-dinyatakan salah dan tidak diubah. Dua temuan hardening yang tersisa (deteksi
-konten via substring `sandbox`, normalisasi IP alternatif pada guard SSRF)
-didokumentasikan sebagai pekerjaan lanjutan.
+dinyatakan salah dan tidak diubah. Dua temuan hardening lanjutan juga sudah
+dikerjakan: deteksi konten kini memakai header penanda eksplisit
+(`X-Luncur-Content`) alih-alih menebak dari teks CSP — sehingga redirect dari
+konten yang disajikan tetap bisa di-embed pratinjau — dan guard SSRF kini
+menangani IPv4-mapped IPv6 serta bentuk IPv4 alternatif (`2130706433`,
+`0x7f000001`, `0177.0.0.1`).
 
 ## Definisi selesai per batch
 

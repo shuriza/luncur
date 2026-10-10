@@ -36,15 +36,14 @@ class AddSecurityHeaders
     }
 
     /**
-     * Uploaded content is the only response that sets a `sandbox` directive;
-     * that marker is how this middleware tells the two apart.
+     * Served content marks itself with {@see SiteResponseService::CONTENT_MARKER_HEADER}.
+     * That explicit marker is how this middleware tells content apart from
+     * application responses — including a redirect out of content, which is
+     * still content and must keep the ability to be framed by the preview.
      */
     private function isServedContent(Response $response): bool
     {
-        return str_contains(
-            (string) $response->headers->get('Content-Security-Policy', ''),
-            'sandbox',
-        );
+        return $response->headers->get(SiteResponseService::CONTENT_MARKER_HEADER) === SiteResponseService::CONTENT_MARKER;
     }
 
     /**
