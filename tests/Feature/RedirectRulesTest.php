@@ -105,6 +105,29 @@ class RedirectRulesTest extends TestCase
         ));
     }
 
+    public function test_a_served_redirect_is_marked_as_content_and_not_framed_shut(): void
+    {
+        [$owner, $project] = $this->publishedProject([
+            ['from' => '/old.html', 'to' => '/destination.html', 'status' => 301],
+        ]);
+
+        // A redirect out of served content is still served content: it must
+        // carry the marker and the sandbox policy, and must NOT pick up the
+        // application's `X-Frame-Options`, or the preview frames it shut.
+        $redirect = $this->get('/s/redirect-rules/old.html')->assertStatus(301);
+        $redirect->assertHeader('X-Luncur-Content', '1');
+        $redirect->assertHeaderMissing('X-Frame-Options');
+        $this->assertStringContainsString(
+            'sandbox',
+            (string) $redirect->headers->get('Content-Security-Policy'),
+        );
+
+        // A served document is marked the same way, and stays frameable.
+        $document = $this->get('/s/redirect-rules/index.html')->assertOk()->assertSee('Application shell');
+        $document->assertHeader('X-Luncur-Content', '1');
+        $document->assertHeaderMissing('X-Frame-Options');
+    }
+
     public function test_redirects_match_exact_paths_before_files_spa_and_not_found_and_keep_the_raw_query(): void
     {
         [$owner, $project] = $this->publishedProject([

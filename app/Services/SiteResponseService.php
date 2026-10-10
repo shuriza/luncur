@@ -24,6 +24,20 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
  */
 class SiteResponseService
 {
+    /**
+     * Marks a response as served content.
+     *
+     * The security-header middleware must not treat a redirect out of served
+     * content, or a served asset, as an application response — doing so adds
+     * `X-Frame-Options: SAMEORIGIN` and frames the preview shut. Detecting the
+     * marker explicitly is reliable; sniffing the policy text for the word
+     * "sandbox" was neither, because a redirect carries no policy and an
+     * application CSP could legitimately contain the word.
+     */
+    public const CONTENT_MARKER_HEADER = 'X-Luncur-Content';
+
+    public const CONTENT_MARKER = '1';
+
     public function __construct(private SiteDeploymentService $deployments) {}
 
     /**
@@ -54,6 +68,11 @@ class SiteResponseService
                 'Cache-Control' => 'no-store, private',
                 'Referrer-Policy' => 'no-referrer',
                 'X-Content-Type-Options' => 'nosniff',
+                // A redirect out of served content is still served content, so
+                // it carries the marker and the sandbox policy: without them it
+                // would be mistaken for an application response and framed shut.
+                'Content-Security-Policy' => $this->contentSecurityPolicy(),
+                self::CONTENT_MARKER_HEADER => self::CONTENT_MARKER,
             ]);
         }
 
@@ -227,6 +246,10 @@ class SiteResponseService
             'Referrer-Policy' => 'no-referrer',
             'X-Content-Type-Options' => 'nosniff',
             'Access-Control-Allow-Origin' => '*',
+            // An explicit marker, not a guess from the policy text: the
+            // security-header middleware uses it to tell served content apart
+            // from application responses.
+            self::CONTENT_MARKER_HEADER => self::CONTENT_MARKER,
         ];
     }
 

@@ -63,6 +63,14 @@ class DeploymentWebhookTest extends TestCase
             'http://192.168.1.1/hooks',
             'http://169.254.169.254/latest/meta-data',
             'http://[::1]/hooks',
+            // IPv4-mapped IPv6: `filter_var` reports this as public, so it is
+            // unwrapped and judged as the 127.0.0.1 it embeds.
+            'http://[::ffff:127.0.0.1]/hooks',
+            // Alternative IPv4 encodings: an HTTP client reads all of these as
+            // 127.0.0.1, so they must be resolved as addresses, not hostnames.
+            'http://2130706433/hooks',
+            'http://0x7f000001/hooks',
+            'http://0177.0.0.1/hooks',
             'ftp://example.test/hooks',
             'file:///etc/passwd',
         ] as $url) {
