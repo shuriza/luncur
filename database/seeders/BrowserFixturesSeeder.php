@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\Project;
 use App\Models\User;
+use App\Services\ProjectAccessService;
 use App\Services\ProjectReleaseService;
 use App\Services\ProjectService;
 use App\Services\SiteDeploymentService;
@@ -26,6 +27,8 @@ class BrowserFixturesSeeder extends Seeder
     public const PASSWORD = 'password';
 
     public const PROJECT_SLUG = 'browser-fixture';
+
+    public const CUSTOM_HOST = 'www.browser-fixture.test';
 
     public function run(): void
     {
@@ -58,6 +61,10 @@ class BrowserFixturesSeeder extends Seeder
             $project->lock_version,
         );
 
+        $access = app(ProjectAccessService::class);
+        $domain = $access->addDomain($project, $owner, self::CUSTOM_HOST);
+        $access->verifyDomain($project, $owner, $domain->id, [$domain->verificationRecord()['value']]);
+
         // The project is addressed by its ULID, which no run can predict, so it
         // is published for the suite rather than hard-coded into a spec.
         file_put_contents(
@@ -67,6 +74,7 @@ class BrowserFixturesSeeder extends Seeder
                 'password' => self::PASSWORD,
                 'slug' => self::PROJECT_SLUG,
                 'projectId' => $project->id,
+                'customHost' => self::CUSTOM_HOST,
             ], JSON_PRETTY_PRINT),
         );
 

@@ -671,7 +671,7 @@ php vendor/bin/pint --test           # format PHP
 npm run check                        # lint + format frontend
 npm run types:check                  # tsc --noEmit
 npm run build                        # aset produksi
-npm run test:browser                 # 5 tes browser (Playwright)
+npm run test:browser                 # 7 tes browser (Playwright)
 ```
 
 **Tes browser.** Klaim isolasi paling penting — konten yang disajikan tidak dapat
@@ -685,7 +685,9 @@ sekali oleh tes HTTP.
 Suite-nya berjalan terhadap server dan database SQLite-nya sendiri
 (`database/browser.sqlite`), jadi tidak menyentuh data pengembangan, dan
 fixture-nya dibuat lewat jalur yang sama dengan pengguna sungguhan, bukan baris
-yang ditulis langsung ke tabel.
+yang ditulis langsung ke tabel. Domain kustom diuji dengan hostname yang
+dipetakan ke server tes lewat resolver Chromium sendiri, dan setiap tes semacam
+ini divalidasi dengan negative control agar tidak lolos karena alasan yang salah.
 
 ```bash
 npm run test:browser:install         # unduh Chromium sekali

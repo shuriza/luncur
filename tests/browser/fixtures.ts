@@ -15,7 +15,13 @@ const fixture = JSON.parse(
         resolve(process.cwd(), 'storage/framework/browser-fixtures.json'),
         'utf8',
     ),
-) as { email: string; password: string; slug: string; projectId: string };
+) as {
+    email: string;
+    password: string;
+    slug: string;
+    projectId: string;
+    customHost: string;
+};
 
 export const browserFixture = fixture;
 
