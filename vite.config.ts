@@ -40,6 +40,9 @@ export default defineConfig({
             'public/**',
             'bootstrap/ssr/**',
             'tailwind.config.js',
+            // Local tooling, not application code: its warnings are not ours to
+            // fix, and `denyWarnings` would otherwise fail CI on them.
+            '.omp/**',
             'resources/js/actions/**',
             'resources/js/components/ui/*',
             'resources/js/routes/**',
