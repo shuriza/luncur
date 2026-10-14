@@ -22,4 +22,14 @@ interface StorageCapacity
      * Free bytes in the content store, or null when the store cannot say.
      */
     public function freeBytes(): ?int;
+
+    /**
+     * Whether the store accepts writes right now.
+     *
+     * A local disk answers this by inspecting the directory. Object storage
+     * cannot: a bucket has no directory to stat, and "can I write" is really
+     * answered by whether credentials and permissions allow it. The health
+     * probe should ask the question, not spell out how it is answered.
+     */
+    public function isWritable(): bool;
 }

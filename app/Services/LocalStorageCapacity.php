@@ -23,4 +23,11 @@ class LocalStorageCapacity implements StorageCapacity
 
         return is_float($free) ? (int) $free : null;
     }
+
+    public function isWritable(): bool
+    {
+        $root = Storage::disk('local')->path('');
+
+        return is_dir($root) && is_writable($root);
+    }
 }

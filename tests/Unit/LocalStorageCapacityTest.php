@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use App\Contracts\StorageCapacity;
+use App\Services\HealthCheckService;
 use App\Services\LocalStorageCapacity;
 use App\Services\ProjectBackupService;
 use Illuminate\Support\Facades\Storage;
@@ -44,11 +45,40 @@ class LocalStorageCapacityTest extends TestCase
             {
                 return null;
             }
+
+            public function isWritable(): bool
+            {
+                return true;
+            }
         };
 
         // Refusing an upload because the store would not guess is worse than
         // accepting one and failing loudly if it really overflows.
         $this->assertTrue($this->roomWith($unknown, 1_000_000));
+    }
+
+    public function test_a_store_that_cannot_be_written_is_reported_down(): void
+    {
+        $readonly = new class implements StorageCapacity
+        {
+            public function freeBytes(): ?int
+            {
+                return 1_000_000;
+            }
+
+            public function isWritable(): bool
+            {
+                return false;
+            }
+        };
+
+        $this->app->instance(StorageCapacity::class, $readonly);
+
+        $checks = app(HealthCheckService::class)->report()['checks'];
+
+        // Plenty of free space means nothing when the store refuses writes.
+        $this->assertSame('down', $checks['storage']['status']);
+        $this->assertFalse(app(HealthCheckService::class)->ready($checks));
     }
 
     public function test_a_store_that_is_really_full_refuses_the_extraction(): void
@@ -58,6 +88,11 @@ class LocalStorageCapacityTest extends TestCase
             public function freeBytes(): ?int
             {
                 return 10;
+            }
+
+            public function isWritable(): bool
+            {
+                return true;
             }
         };
 
