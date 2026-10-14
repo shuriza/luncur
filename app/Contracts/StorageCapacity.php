@@ -32,4 +32,13 @@ interface StorageCapacity
      * probe should ask the question, not spell out how it is answered.
      */
     public function isWritable(): bool;
+
+    /**
+     * Free bytes below which the store counts as running low.
+     *
+     * The floor lives with the answers rather than with each caller, so the
+     * doctor and the health probe cannot disagree about the same disk: both
+     * compare against whatever this returns.
+     */
+    public function lowWaterMarkBytes(): int;
 }

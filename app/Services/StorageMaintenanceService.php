@@ -394,4 +394,13 @@ class StorageMaintenanceService
     {
         return $this->capacity->freeBytes();
     }
+
+    /**
+     * Free bytes below which the store counts as running low. Shared with the
+     * health probe so the doctor and the probe cannot disagree about one disk.
+     */
+    public function lowWaterMarkBytes(): int
+    {
+        return $this->capacity->lowWaterMarkBytes();
+    }
 }

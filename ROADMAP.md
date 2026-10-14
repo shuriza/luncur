@@ -814,6 +814,13 @@ kuota masing-masing punya salinan tata letaknya sendiri. Semuanya kini lewat
 Object storage nanti tinggal mengubahnya menjadi prefiks kunci di satu tempat
 itu, tanpa menyentuh pemanggilnya.
 
+**Ambang ruang disk kini satu.** Doctor sebelumnya membandingkan ruang bebas
+dengan `2 × kuota per akun` (20 GB), sementara `/healthz` memakai ambang
+penyimpanan tersendiri (1 GB). Disk yang sama bisa dilapor "aman" oleh satu dan
+"menipis" oleh yang lain. Ambangnya kini ikut di kontrak
+(`StorageCapacity::lowWaterMarkBytes()`), sehingga doctor dan probe kesehatan
+membaca angka yang sama.
+
 **Pertanyaan "bisakah ditulis" juga lewat kontrak.** `HealthCheckService`
 sebelumnya memeriksa `is_dir()` dan `is_writable()` sendiri, padahal object
 storage tidak punya direktori untuk di-stat: jawabannya ditentukan kredensial dan
@@ -826,7 +833,7 @@ Yang tersisa dan sengaja belum dialihkan: `ProcessDeploymentJob` memakai
 path absolut menentukan cara ekstraksi ZIP bekerja, jadi itu butuh keputusan
 tersendiri, bukan sekadar pengalihan nama.
 
-Test: 430 test / 2794 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
+Test: 431 test / 2796 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
 berjalan di CI. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build
 produksi bersih.
 

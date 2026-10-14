@@ -332,6 +332,7 @@ class DoctorCommand extends Command
     {
         $free = $maintenance->freeSpace();
         $limit = (int) config('luncur.account_storage_bytes', 10737418240);
+        $floor = $maintenance->lowWaterMarkBytes();
 
         $this->add(
             'Kuota per akun',
@@ -341,7 +342,7 @@ class DoctorCommand extends Command
 
         $this->add(
             'Ruang disk bebas',
-            $free === null ? 'warn' : ($free < $limit * 2 ? 'warn' : 'ok'),
+            $free === null ? 'warn' : ($free < $floor ? 'warn' : 'ok'),
             $free === null
                 ? 'tidak dapat dibaca'
                 : number_format($free / 1048576, 0, ',', '.').' MB',

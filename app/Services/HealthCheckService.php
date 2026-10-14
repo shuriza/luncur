@@ -101,7 +101,7 @@ class HealthCheckService
 
             if ($free !== null) {
                 $megabytes = (int) round($free / 1048576);
-                $floor = (int) config('luncur.storage_free_floor_bytes', 1073741824);
+                $floor = $this->capacity->lowWaterMarkBytes();
 
                 // Low free space is an operator problem, not an outage: the
                 // disk still serves requests, so a small host is not reported
