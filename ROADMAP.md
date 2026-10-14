@@ -316,7 +316,8 @@ Membuat deployment dapat dioperasikan dan dipulihkan oleh operator lain.
 
 ### Bukan scope
 
-- Billing production.
+- Billing production (Batch 18 menyiapkan adapter dan callback-nya, tetapi
+  menjalankan tagihan sungguhan butuh kredensial merchant yang belum ada).
 - SLA atau multi-region failover.
 
 ---
@@ -352,9 +353,10 @@ ke penyedia pembayaran tanpa mengikat domain model pada provider tertentu.
 
 ### Bukan scope
 
-- Memilih provider sekarang.
+- Memilih provider sekarang (sudah terjawab: WijayaPay, Batch 18).
 - Menyimpan data kartu.
-- Menambahkan invoice generator sebelum provider ditentukan.
+- Menambahkan invoice generator sebelum provider ditentukan (alasan ini sudah
+  tidak berlaku; belum ada permintaan untuk invoice).
 
 ---
 
@@ -395,7 +397,9 @@ perbaikan link mati.
 `POST /settings/plans/checkout`, dan halaman Paket akun yang menampilkan aksi
 nyata atau tidak menampilkan aksi sama sekali bila provider tidak dikonfigurasi.
 
-**Belum dipilih:** provider pembayaran sesungguhnya. Menambahkannya berarti
+**Provider sudah dipilih:** WijayaPay, dikerjakan di Batch 18. Catatan lama di
+bawah ini diubah setelah keputusan itu diambil — sebelumnya tertulis "belum
+dipilih". Menambahkannya berarti
 menulis satu kelas yang mengimplementasikan kontrak dan mendaftarkannya di
 `LUNCUR_CHECKOUT_PROVIDER`; `SubscriptionService` dan `EntitlementResolver`
 tidak berubah.
@@ -543,7 +547,8 @@ mengubah `SubscriptionService` atau `EntitlementResolver`.
 
 ### Bukan scope
 
-- Invoice generator sebelum provider ditentukan.
+- Invoice generator (alasan aslinya "sebelum provider ditentukan" sudah tidak
+  berlaku sejak Batch 18 memilih WijayaPay; belum ada permintaan untuk ini).
 - Menyimpan data kartu.
 
 ---
@@ -744,7 +749,7 @@ Batch 1 Data lifecycle
           └── Batch 7 Production operations
 
 Batch 8 Billing
-  └── Batch 12 Checkout provider-neutral (provider asli belum dipilih)
+  └── Batch 12 Checkout provider-neutral ──► Batch 18 Payment provider (WijayaPay)
 
 Batch 9 Test foundation
    ├── Batch 10 UI surface
