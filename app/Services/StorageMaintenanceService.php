@@ -17,7 +17,10 @@ use Illuminate\Support\Facades\Storage;
  */
 class StorageMaintenanceService
 {
-    public function __construct(private StorageCapacity $capacity) {}
+    public function __construct(
+        private StorageCapacity $capacity,
+        private DeploymentCommitter $committer,
+    ) {}
 
     public function sitesRoot(): string
     {
@@ -66,7 +69,9 @@ class StorageMaintenanceService
                 continue;
             }
 
-            $directory = storage_path("app/private/sites/{$projectId}/{$deployment->id}");
+            // One source for the layout: the same helper that writes these
+            // directories, so maintenance cannot drift from the writer.
+            $directory = $this->committer->directoryFor($projectId, $deployment->id);
             $referenced[$this->key($directory)] = true;
 
             /*

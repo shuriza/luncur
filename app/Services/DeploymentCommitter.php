@@ -289,6 +289,16 @@ class DeploymentCommitter
 
     public function directory(Project $project, Deployment $deployment): string
     {
-        return storage_path("app/private/sites/{$project->id}/{$deployment->id}");
+        return $this->directoryFor($project->id, $deployment->id);
+    }
+
+    /**
+     * The same layout by identifier, for callers that hold ids rather than
+     * models. Both forms resolve through one place, so the layout of the store
+     * has exactly one definition.
+     */
+    public function directoryFor(int|string $projectId, int|string $deploymentId): string
+    {
+        return storage_path("app/private/sites/{$projectId}/{$deploymentId}");
     }
 }
