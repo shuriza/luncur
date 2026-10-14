@@ -30,4 +30,9 @@ class LocalStorageCapacity implements StorageCapacity
 
         return is_dir($root) && is_writable($root);
     }
+
+    public function lowWaterMarkBytes(): int
+    {
+        return (int) config('luncur.storage_free_floor_bytes', 1073741824);
+    }
 }
