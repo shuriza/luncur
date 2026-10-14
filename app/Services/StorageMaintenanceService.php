@@ -24,7 +24,7 @@ class StorageMaintenanceService
 
     public function sitesRoot(): string
     {
-        return storage_path('app/private/sites');
+        return StorageAreas::path(StorageAreas::SITES);
     }
 
     /**
@@ -136,8 +136,8 @@ class StorageMaintenanceService
             'orphan_project_directories' => $orphanProjects,
             'missing_directories' => $missing,
             'incomplete_directories' => $incomplete,
-            'stale_staging' => $ownerId === null ? $this->staleDirectories(storage_path('app/private/staging'), 3600) : [],
-            'stale_exports' => $ownerId === null ? $this->staleFiles(storage_path('app/private/exports'), 3600) : [],
+            'stale_staging' => $ownerId === null ? $this->staleDirectories(StorageAreas::path(StorageAreas::STAGING), 3600) : [],
+            'stale_exports' => $ownerId === null ? $this->staleFiles(StorageAreas::path(StorageAreas::EXPORTS), 3600) : [],
             'stale_backups' => $ownerId === null ? $this->staleFiles($this->backupsRoot(), 3600) : [],
             'stale_incoming' => $ownerId === null ? $this->staleFiles($this->incomingRoot(), self::INCOMING_MINIMUM_AGE) : [],
         ];
@@ -152,7 +152,7 @@ class StorageMaintenanceService
      */
     private function backupsRoot(): string
     {
-        return storage_path('app/private/backups');
+        return StorageAreas::path(StorageAreas::BACKUPS);
     }
 
     /**
@@ -165,7 +165,7 @@ class StorageMaintenanceService
      */
     private function incomingRoot(): string
     {
-        return storage_path('app/private/deployments/incoming');
+        return StorageAreas::path('deployments/'.StorageAreas::INCOMING);
     }
 
     /**

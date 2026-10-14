@@ -46,7 +46,7 @@ class ProjectBackupService
     {
         abort_unless($deployment->project_id === $project->id, 404);
 
-        $directory = storage_path('app/private/backups');
+        $directory = StorageAreas::path(StorageAreas::BACKUPS);
         File::ensureDirectoryExists($directory);
         $archive = tempnam($directory, 'project-backup-');
 
@@ -385,7 +385,7 @@ class ProjectBackupService
 
     private function stagingDirectory(): string
     {
-        $directory = storage_path('app/private/staging/'.Str::ulid());
+        $directory = StorageAreas::path(StorageAreas::STAGING).'/'.Str::ulid();
         File::ensureDirectoryExists($directory);
 
         return $directory;
