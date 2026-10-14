@@ -4,9 +4,11 @@ namespace App\Http\Controllers;
 
 use App\Billing\CheckoutProviderManager;
 use App\Contracts\CheckoutProvider;
+use App\Models\CheckoutSession;
 use App\Models\User;
 use App\Services\AccountPlanService;
 use App\Services\EntitlementResolver;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -98,6 +100,53 @@ class AccountPlanController extends Controller
                 ? 'Lanjutkan pembayaran untuk mengaktifkan paket '.$plan.'.'
                 : 'Permintaan perubahan paket dikirim. Operator akan meninjaunya.',
         );
+    }
+
+    /**
+     * Show the payment detail for a checkout the provider generated.
+     *
+     * WijayaPay returns the QR/VA itself rather than hosting a page, so this is
+     * where the customer scans or copies it. The plan is not active yet: only
+     * the provider's callback activates it.
+     */
+    public function pending(Request $request, CheckoutSession $session): Response|RedirectResponse
+    {
+        abort_unless($session->user_id === $request->user()->id, 404);
+
+        // Once the callback has confirmed payment there is nothing to wait for.
+        if ($session->status === CheckoutSession::STATUS_PAID) {
+            return redirect()->route('plans.index')->with('success', 'Pembayaran diterima. Paket Anda sudah aktif.');
+        }
+
+        $payload = $session->payload ?? [];
+
+        return Inertia::render('settings/plan-pending', [
+            'session' => [
+                'id' => $session->id,
+                'plan' => $session->plan,
+                'amount' => $session->amount,
+                'status' => $session->status,
+                'paymentMethod' => $payload['payment_method'] ?? null,
+                'qrString' => $payload['qr_string'] ?? null,
+                'qrImage' => $payload['qr_image'] ?? null,
+                'virtualAccount' => $payload['virtual_account'] ?? $payload['va_number'] ?? null,
+                'reference' => $session->provider_reference,
+                'expiresAt' => $session->expires_at?->toIso8601String(),
+                'tutorial' => $payload['tutorial_pembayaran'] ?? null,
+            ],
+            // Polling target: the callback flips this to `paid`.
+            'statusUrl' => route('plans.pending.status', ['session' => $session->id]),
+        ]);
+    }
+
+    /**
+     * Lightweight status for the pending page's poll.
+     */
+    public function pendingStatus(Request $request, CheckoutSession $session): JsonResponse
+    {
+        abort_unless($session->user_id === $request->user()->id, 404);
+
+        return response()->json(['status' => $session->status]);
     }
 
     private function billingNotice(CheckoutProvider $provider): string

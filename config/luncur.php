@@ -90,6 +90,32 @@ return [
     'checkout_provider' => env('LUNCUR_CHECKOUT_PROVIDER', ManualCheckoutProvider::class),
 
     /*
+    | Price of each plan in whole Rupiah, as charged by the payment provider.
+    |
+    | A plan without a price cannot be bought: the provider would have nothing
+    | to charge, so `isConfigured()` stays false until every purchasable plan
+    | has one. `legacy` is deliberately absent — it is a grandfather tier.
+    */
+    'plan_prices' => [
+        'starter' => (int) env('LUNCUR_PRICE_STARTER', 0),
+        'studio' => (int) env('LUNCUR_PRICE_STUDIO', 0),
+    ],
+
+    /*
+    | WijayaPay credentials.
+    |
+    | `api_key` is used to sign requests (`md5(code_merchant.api_key.ref_id)`),
+    | so it must stay server-side and is never sent to the browser. The callback
+    | uses the same secret to verify the provider's `X-Signature`.
+    */
+    'wijayapay' => [
+        'code_merchant' => (string) env('WJPAY_CODE_MERCHANT', ''),
+        'api_key' => (string) env('WJPAY_API_KEY', ''),
+        'code_payment' => (string) env('WJPAY_CODE_PAYMENT', 'QRIS'),
+        'base_url' => rtrim((string) env('WJPAY_BASE_URL', 'https://gateway.wijayapay.com'), '/'),
+    ],
+
+    /*
     | How long aggregated public traffic is kept, in days.
     |
     | Analytics only ever reads 7, 30, or 90 days, so older rows are dead
