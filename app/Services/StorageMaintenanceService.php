@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Contracts\StorageCapacity;
 use App\Models\Deployment;
 use App\Models\Project;
 use Illuminate\Support\Facades\File;
@@ -16,6 +17,8 @@ use Illuminate\Support\Facades\Storage;
  */
 class StorageMaintenanceService
 {
+    public function __construct(private StorageCapacity $capacity) {}
+
     public function sitesRoot(): string
     {
         return storage_path('app/private/sites');
@@ -384,10 +387,6 @@ class StorageMaintenanceService
      */
     public function freeSpace(): ?int
     {
-        $root = Storage::disk('local')->path('');
-
-        $free = @disk_free_space($root);
-
-        return is_float($free) ? (int) $free : null;
+        return $this->capacity->freeBytes();
     }
 }
