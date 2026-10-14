@@ -1017,6 +1017,23 @@ mengimplementasikan kontrak itu dan mendaftarkannya di config; `SubscriptionServ
 tetap milik penyedia (secret dan algoritmanya spesifik penyedia); idempotensi dan
 entitlement tetap milik aplikasi.
 
+**WijayaPay.** Satu penyedia sungguhan sudah tersedia:
+`App\Billing\WijayaPayCheckoutProvider`. Setel `LUNCUR_CHECKOUT_PROVIDER` ke
+kelas itu, isi `WJPAY_CODE_MERCHANT` dan `WJPAY_API_KEY`, dan beri harga tiap
+paket yang dapat dibeli lewat `LUNCUR_PRICE_STARTER`/`LUNCUR_PRICE_STUDIO`. Paket
+tanpa harga membuat penyedia melaporkan dirinya **belum dikonfigurasi** —
+halaman Paket tidak menjual sesuatu yang tidak dapat ditagih.
+
+WijayaPay mengembalikan detail pembayaran (QRIS/VA) alih-alih halaman checkout,
+jadi setelah checkout browser diarahkan ke halaman pending di aplikasi yang
+menampilkan QR/VA dan men-_poll_ status. Paket **tidak** aktif di halaman itu:
+hanya callback bertanda tangan dari penyedia yang mengaktifkannya, lewat
+`POST /api/billing/wijayapay`. Callback memverifikasi
+`X-Signature = md5(code_merchant.api_key.ref_id)` dan me-resolve `ref_id` melalui
+baris `checkout_sessions` yang dicatat saat checkout dimulai — callback tidak
+pernah menyebut akun sendiri, sehingga pemanggil tidak dapat menamai akun orang
+lain. Whitelist IP callback WijayaPay (`172.235.245.77`) di sisi Anda.
+
 ---
 
 ## Lisensi

@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\BillingWebhookController;
 use App\Http\Controllers\Api\DeploymentApiController;
+use App\Http\Controllers\Api\WijayaPayWebhookController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -33,3 +34,12 @@ Route::middleware(['api', 'api.token', 'throttle:60,1'])->group(function (): voi
 Route::middleware(['api', 'throttle:120,1'])
     ->post('billing/webhook', [BillingWebhookController::class, 'handle'])
     ->name('api.billing.webhook');
+
+/*
+ * WijayaPay callback. Its own endpoint because the payload and the signature
+ * scheme are the provider's, not the neutral one above. It verifies the
+ * provider's `X-Signature` and answers in the exact shape the provider expects.
+ */
+Route::middleware(['api', 'throttle:120,1'])
+    ->post('billing/wijayapay', [WijayaPayWebhookController::class, 'handle'])
+    ->name('api.billing.wijayapay');

@@ -37,6 +37,12 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('settings/plans/checkout', [AccountPlanController::class, 'checkout'])
         ->middleware('throttle:10,1')
         ->name('plans.checkout');
+    // Where a provider that returns payment detail (rather than a hosted page)
+    // shows it, and where the browser polls until the callback confirms payment.
+    Route::get('settings/plans/pending/{session}', [AccountPlanController::class, 'pending'])
+        ->name('plans.pending');
+    Route::get('settings/plans/pending/{session}/status', [AccountPlanController::class, 'pendingStatus'])
+        ->name('plans.pending.status');
     Route::get('storage', [StorageController::class, 'index'])->name('storage.index');
     Route::post('storage/prune', [StorageController::class, 'prune'])->name('storage.prune');
     Route::post('storage/inspect', [StorageController::class, 'inspect'])->name('storage.inspect');

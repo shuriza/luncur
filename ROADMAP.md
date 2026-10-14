@@ -510,7 +510,16 @@ UI dan pesan aplikasi berbahasa Indonesia tanpa lapisan terjemahan.
 
 ## Batch 18 — Provider pembayaran nyata
 
-**Status:** rencana. Bergantung pada Batch 12 (kontrak sudah tersedia).
+**Status:** selesai (WijayaPay). `App\Billing\WijayaPayCheckoutProvider`
+mengimplementasikan `CheckoutProvider`: menandatangani permintaan
+(`X-Signature = md5(code_merchant.api_key.ref_id)`), membuat sesi
+(`checkout_sessions`), dan mengembalikan halaman pending karena WijayaPay
+mengembalikan detail QR/VA alih-alih halaman checkout. Callback
+(`POST /api/billing/wijayapay`) memverifikasi `X-Signature`, me-resolve `ref_id`
+lewat sesi yang tercatat (callback tidak menyebut akun sendiri), dan hanya
+callback bertanda tangan yang mengaktifkan paket lewat `SubscriptionService`
+yang sudah provider-neutral. Halaman `settings/plan-pending` menampilkan QR/VA
+dan men-_poll_ status. Test `WijayaPayBillingTest`.
 
 ### Tujuan
 
