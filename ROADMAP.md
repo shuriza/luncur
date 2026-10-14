@@ -767,11 +767,22 @@ dengan 23 kapan saja. Alasan: 16/17/22 murah dan langsung menaikkan kualitas;
 
 ## Status terkini
 
-Batch 1–19, 21–23 selesai. Batch 20 (object storage) **ditunda dengan sengaja**:
-ia menyentuh 105 pemakaian primitif filesystem lokal di 13 service, termasuk
-`rename()` atomik yang tidak punya padanan langsung di object storage, dan
-lingkungan ini belum punya Docker/WSL untuk menjalankan MinIO sebagai target uji.
-Mengerjakannya tanpa uji nyata hanya akan menghasilkan kode tak terverifikasi.
+Batch 1–19, 21–23 selesai. Batch 20 (object storage) **ditunda dengan sengaja**.
+Alasannya ada dua, dan keduanya bersifat infrastruktur:
+
+1. Belum ada target uji: mesin ini tidak punya Docker, Podman, maupun WSL, jadi
+   MinIO tidak dapat dijalankan. Driver Flysystem S3
+   (`league/flysystem-aws-s3-v3`) juga belum terpasang — baru berstatus saran di
+   `composer.lock`. Menambah dependency menunggu persetujuan.
+2. Kode belum menggunakan satu disk pun: tidak ada `disk('s3')` di aplikasi. Yang
+   ada hanyalah 10 pemakaian primitif filesystem (`rename`, `unlink`, `copy`, …
+   ) di 8 file dan 8 pemakaian facade `Storage` di 4 file, semuanya ke disk
+   `local`. Jadi pekerjaannya adalah menyaluruhkan lapisan penyimpanan menjadi
+   satu abstraksi, bukan sekadar mengganti driver.
+
+Catatan: angka "105 pemakaian di 13 service" yang pernah tertulis di sini tidak
+sesuai keadaan kode saat ini. Mengerjakan ini tanpa uji nyata hanya akan
+menghasilkan kode tak terverifikasi.
 
 Test: 421 test / 2778 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
 berjalan di CI, yang kini hijau. PHPStan 0 error. Pint, `vp check`, `tsc
