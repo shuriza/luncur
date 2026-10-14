@@ -833,9 +833,28 @@ Yang tersisa dan sengaja belum dialihkan: `ProcessDeploymentJob` memakai
 path absolut menentukan cara ekstraksi ZIP bekerja, jadi itu butuh keputusan
 tersendiri, bukan sekadar pengalihan nama.
 
-Test: 431 test / 2796 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
+Test: 432 test / 2799 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
 berjalan di CI. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build
 produksi bersih.
+
+## Dua N+1 pada panel operator
+
+Sebuah penjaga jumlah kueri (yang sebelumnya tidak ada) menemukan dua N+1 yang
+masih hidup, di luar yang sudah diperbaiki pada audit terdahulu:
+
+- **`subscriptions` dimuat per akun.** `effectivePlanKey()` dan `paymentStatus()`
+  masing-masing membuka kueri sendiri, sehingga panel membayar dua round trip per
+  baris. Kini relasi di-eager-load dan kedua metode membaca `$user->subscriptions`
+  (koleksi yang sudah dimuat), bukan `->subscriptions()` yang selalu baru.
+- **`cursor()` meniadakan `with('files')`.** `StorageMaintenanceService`
+  men-streaming deployment satu per satu, sehingga eager loading tidak pernah
+  berlaku dan pemeriksaan berkas menjadi satu kueri per deployment. `cursor()`
+  diganti `lazy()`, yang melakukan chunking sambil tetap eager-load.
+
+Panel kini memakai **21 kueri tetap** dari 1 sampai 12 proyek; sebelumnya 23 → 41
+dan terus bertambah. Penjaganya memuat panel dua kali dengan daftar berbeda dan
+menyamakan hitungannya, sehingga N+1 tampak sebagai selisih — bukan sebagai
+ambang absolut yang rapuh terhadap perubahan tak terkait.
 
 ## Audit & perbaikan (di luar batch)
 
