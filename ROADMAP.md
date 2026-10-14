@@ -833,7 +833,7 @@ Yang tersisa dan sengaja belum dialihkan: `ProcessDeploymentJob` memakai
 path absolut menentukan cara ekstraksi ZIP bekerja, jadi itu butuh keputusan
 tersendiri, bukan sekadar pengalihan nama.
 
-Test: 434 test / 2811 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
+Test: 435 test / 2813 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
 berjalan di CI. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build
 produksi bersih.
 
@@ -863,6 +863,20 @@ dibaca pertama kali, berapa pun jumlah barisnya. Membandingkan angka "dingin"
 akan menandai pengisian cache sekali itu sebagai N+1. Karena itu setiap halaman
 diukur dua kali dan angka kedua yang dipakai. Tidak ada N+1 baru pada halaman
 penyimpanan dan dasbor — keduanya datar (masing-masing 3 dan 10 kueri).
+
+## Penjaga dokumentasi environment
+
+`EnvironmentDocumentationTest` mewajibkan setiap kunci `LUNCUR_*` dan `WJPAY_*`
+yang dibaca config tercantum di `.env.example` **tepat sekali**. Kunci bawaan
+framework sengaja dikecualikan: Laravel membawa puluhan kunci untuk driver yang
+tidak dipakai instalasi ini, dan mendokumentasikannya akan mengubur segelintir
+kunci yang sungguh milik aplikasi.
+
+Alasan penjaga ini ada: cacat CI kemarin bermula dari `.env.example` yang tidak
+sinkron — kunci `LUNCUR_CHECKOUT_PROVIDER` ganda dan sebuah komentar tertimpa.
+Penjaga mendeteksi kedua bentuk itu (kunci hilang dan kunci ganda), yang sudah
+dibuktikan dengan negative control. Penambahannya juga menemukan satu kunci
+aplikasi yang belum terdokumentasi: `LUNCUR_TRAFFIC_RETENTION_DAYS`.
 
 ## Audit & perbaikan (di luar batch)
 
