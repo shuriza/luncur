@@ -796,7 +796,15 @@ Belum dialihkan: `StorageMaintenanceService::sitesRoot()` dan pemakaian
 `storage_path()` di beberapa service, karena keduanya ikut menentukan tata letak
 arah dan butuh keputusan tersendiri.
 
-Test: 425 test / 2785 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
+**Tata letak kini punya satu sumber.** Rumus `sites/{projectId}/{deploymentId}`
+sebelumnya ditulis di dua tempat: `DeploymentCommitter` (penulis) dan
+`StorageMaintenanceService` (pemelihara). Kalau keduanya menyimpang, pemeliharaan
+akan menyapu direktori yang dikiranya yatim padahal penulis masih menyajikan
+darinya. Keduanya kini lewat `DeploymentCommitter::directoryFor()`, dan ada tes
+yang gagal bila rumusnya berubah. Yang tersisa tinggal `sitesRoot()` dan
+`storage_path()` untuk staging, ekspor, dan cadangan.
+
+Test: 427 test / 2787 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
 berjalan di CI. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build
 produksi bersih.
 
