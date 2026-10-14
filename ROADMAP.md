@@ -833,7 +833,7 @@ Yang tersisa dan sengaja belum dialihkan: `ProcessDeploymentJob` memakai
 path absolut menentukan cara ekstraksi ZIP bekerja, jadi itu butuh keputusan
 tersendiri, bukan sekadar pengalihan nama.
 
-Test: 432 test / 2799 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
+Test: 434 test / 2811 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
 berjalan di CI. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build
 produksi bersih.
 
@@ -852,9 +852,17 @@ masih hidup, di luar yang sudah diperbaiki pada audit terdahulu:
   diganti `lazy()`, yang melakukan chunking sambil tetap eager-load.
 
 Panel kini memakai **21 kueri tetap** dari 1 sampai 12 proyek; sebelumnya 23 → 41
-dan terus bertambah. Penjaganya memuat panel dua kali dengan daftar berbeda dan
-menyamakan hitungannya, sehingga N+1 tampak sebagai selisih — bukan sebagai
-ambang absolut yang rapuh terhadap perubahan tak terkait.
+dan terus bertambah. Penjaganya berlaku untuk tiga halaman (panel operator,
+penyimpanan, dasbor) lewat data provider, memuat setiap halaman dengan daftar
+pendek lalu panjang dan menyamakan hitungannya, sehingga N+1 tampak sebagai
+selisih — bukan sebagai ambang absolut yang rapuh terhadap perubahan tak terkait.
+
+Satu jebakan yang tercatat agar penjaga ini tidak disalahartikan: **pemuatan
+pertama lebih mahal satu kueri** karena entitlement dan kuota diisi ke cache saat
+dibaca pertama kali, berapa pun jumlah barisnya. Membandingkan angka "dingin"
+akan menandai pengisian cache sekali itu sebagai N+1. Karena itu setiap halaman
+diukur dua kali dan angka kedua yang dipakai. Tidak ada N+1 baru pada halaman
+penyimpanan dan dasbor — keduanya datar (masing-masing 3 dan 10 kueri).
 
 ## Audit & perbaikan (di luar batch)
 

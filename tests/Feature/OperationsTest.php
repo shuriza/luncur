@@ -30,6 +30,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Inertia\Testing\AssertableInertia;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\TestCase;
 use ZipArchive;
@@ -1260,56 +1261,77 @@ class OperationsTest extends TestCase
     }
 
     /**
-     * The panel lists up to a hundred projects and a hundred accounts. Counting
-     * a relation inside that list instead of in the query itself adds one round
-     * trip per row — a hundred extra queries on every load, which is how the
-     * panel was originally written. The count is asserted, not the timing, so
-     * the regression fails here rather than as a slow page in production.
+     * Counting a relation inside a list instead of in the query itself adds one
+     * round trip per row, which is how the operator panel was originally
+     * written. The count is asserted, not the timing, so the regression fails
+     * here rather than as a slow page in production.
+     *
+     * @param  list<string>  $slugs
      */
-    public function test_the_operator_panel_loads_each_list_in_one_query(): void
-    {
+    #[DataProvider('listPages')]
+    public function test_a_list_page_uses_a_fixed_number_of_queries(
+        string $route,
+        string $role,
+        array $slugs,
+    ): void {
         config(['luncur.operator_emails' => ['operator@example.test']]);
 
-        $operator = User::factory()->create(['email' => 'operator@example.test']);
+        $viewer = $role === 'operator'
+            ? User::factory()->create(['email' => 'operator@example.test'])
+            : User::factory()->create();
 
-        foreach (range(1, 5) as $index) {
+        // Each load is measured twice and the second figure is used: entitlement
+        // and quota lookups are cached on first read, so a cold load costs one
+        // query more regardless of how many rows there are. Comparing cold
+        // figures would flag that one-time cache fill as an N+1.
+        $this->queriesFor($viewer, $route, ['satu', 'dua']);
+        $baseline = $this->queriesFor($viewer, $route, ['satu', 'dua']);
+
+        $this->queriesFor($viewer, $route, $slugs);
+
+        $this->assertSame(
+            $baseline,
+            $this->queriesFor($viewer, $route, $slugs),
+            "Halaman {$route} kembali ke N+1: jumlah kueri bertambah bersama daftar.",
+        );
+    }
+
+    /**
+     * @param  list<string>  $slugs
+     */
+    private function queriesFor(User $viewer, string $route, array $slugs): int
+    {
+        foreach ($slugs as $slug) {
+            if (Project::where('slug', $slug)->exists()) {
+                continue;
+            }
+
             $owner = User::factory()->create();
-            $project = $this->makeProject($owner, "Proyek {$index}", "proyek-{$index}");
-            app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload("<h1>{$index}</h1>"));
-        }
-
-        DB::connection()->enableQueryLog();
-
-        $this->actingAs($operator)->get(route('operator.index'))->assertOk();
-
-        $queries = DB::connection()->getQueryLog();
-        DB::connection()->disableQueryLog();
-
-        // A fixed number, not one that grows with the lists. Asserting an exact
-        // count would break on any unrelated query, so the panel is loaded twice
-        // with a longer list and the two counts are compared: an N+1 shows up as
-        // a difference, whatever the baseline happens to be.
-        $baseline = count($queries);
-
-        foreach (range(6, 12) as $index) {
-            $owner = User::factory()->create();
-            $project = $this->makeProject($owner, "Proyek {$index}", "proyek-{$index}");
-            app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload("<h1>{$index}</h1>"));
+            $project = $this->makeProject($owner, $slug, $slug);
+            app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload('<h1>Proyek</h1>'));
         }
 
         DB::connection()->flushQueryLog();
         DB::connection()->enableQueryLog();
 
-        $this->actingAs($operator)->get(route('operator.index'))->assertOk();
+        $this->actingAs($viewer)->get(route($route))->assertOk();
 
-        $grown = DB::connection()->getQueryLog();
+        $count = count(DB::connection()->getQueryLog());
         DB::connection()->disableQueryLog();
 
-        $this->assertSame(
-            $baseline,
-            count($grown),
-            'Panel operator kembali ke N+1: '.count($grown).' kueri untuk 12 proyek, sebelumnya '.$baseline.' untuk 5.',
-        );
+        return $count;
+    }
+
+    /**
+     * @return array<string, array{string, string, list<string>}>
+     */
+    public static function listPages(): array
+    {
+        return [
+            'panel operator' => ['operator.index', 'operator', ['satu', 'dua', 'tiga', 'empat', 'lima']],
+            'halaman penyimpanan' => ['storage.index', 'operator', ['satu', 'dua', 'tiga', 'empat', 'lima']],
+            'dasbor' => ['dashboard', 'owner', ['satu', 'dua', 'tiga']],
+        ];
     }
 
     public function test_the_operator_and_storage_pages_are_limited_to_their_audience(): void
