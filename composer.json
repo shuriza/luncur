@@ -69,6 +69,10 @@
             "npm run types:check",
             "@test"
         ],
+        "ci:browser": [
+            "Composer\\Config::disableProcessTimeout",
+            "npm run test:browser"
+        ],
         "types:check": [
             "phpstan analyse --no-progress --error-format=table"
         ],

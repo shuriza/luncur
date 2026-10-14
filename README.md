@@ -694,6 +694,9 @@ npm run test:browser:install         # unduh Chromium sekali
 npm run test:browser
 ```
 
+CI menjalankannya lewat `composer ci:browser` setelah pemeriksaan biasa, sehingga
+suite ini tidak bergantung pada seseorang yang ingat menjalankannya.
+
 **Gate struktural.** Suite ini memuat beberapa penjaga yang gagal saat sebuah
 konvensi dilanggar, bukan saat sebuah fitur rusak. Instalasi ini tidak memasang
 pcov maupun xdebug, jadi ambang coverage numerik tidak dapat ditegakkan di sini;
