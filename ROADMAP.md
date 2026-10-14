@@ -5,8 +5,9 @@ production dilakukan terpisah setelah batch yang relevan disetujui.
 
 ## Status saat ini
 
-Branch lokal `main` memiliki tujuh commit yang belum dipush ke `origin/main`.
-Kontrak yang sudah tersedia:
+Seluruh pekerjaan sudah ter-push ke `origin/main` dan CI hijau: 421 test PHPUnit
+dan 7 tes browser Playwright berjalan di setiap push. Kontrak yang sudah
+tersedia:
 
 - Ruang kerja dan rilis publik immutable.
 - Editor, batch file mutation, diff, compare, restore, backup/import.
@@ -772,10 +773,34 @@ ia menyentuh 105 pemakaian primitif filesystem lokal di 13 service, termasuk
 lingkungan ini belum punya Docker/WSL untuk menjalankan MinIO sebagai target uji.
 Mengerjakannya tanpa uji nyata hanya akan menghasilkan kode tak terverifikasi.
 
-Test: 419 test / 2771 asersi (PHPUnit) plus 3 tes browser (Playwright).
-PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build produksi bersih.
+Test: 421 test / 2778 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
+berjalan di CI, yang kini hijau. PHPStan 0 error. Pint, `vp check`, `tsc
+--noEmit`, dan build produksi bersih.
 
 ## Audit & perbaikan (di luar batch)
+
+### CI merah sejak Batch 18
+
+Menjalankan workflow mengungkap tiga cacat yang tidak terlihat dari mesin ini,
+karena semuanya hanya muncul dengan `.env` hasil salinan `.env.example`:
+
+- **`.env.example` rusak.** Penambahan variabel WijayaPay menimpa komentar
+  `LUNCUR_QUEUE_DEPLOYMENTS` dan menduplikasi `LUNCUR_CHECKOUT_PROVIDER=`. Nilai
+  kosong itu kemudian diteruskan apa adanya, `class_exists('')` gagal, dan
+  halaman Paket mengembalikan 500.
+- **Provider kosong seharusnya tidak melempar.** Nilai kosong berarti "belum
+  dikonfigurasi", bukan "kelas bernama string kosong"; kini jatuh ke
+  `ManualCheckoutProvider`.
+- **`/readyz` melaporkan instansi tidak siap padahal sehat.** Ambang ruang disk
+  memakai `account_storage_bytes` (batas akun, 10 GB), dan status `degraded` pada
+  komponen kritis membuat `ready()` bernilai false — sehingga host kecil,
+  termasuk runner CI, selalu 503. Kini ruang disk memakai ambangnya sendiri
+  (`LUNCUR_STORAGE_FREE_FLOOR_MB`) dan hanya status `down` yang mengeluarkan
+  instansi dari rotasi, sesuai maksud yang memang sudah tertulis di tesnya.
+
+Pelajaran yang tercatat: verifikasi lokal saja tidak cukup bila CI menyalin
+konfigurasi contoh. Perbaikan ini dibuktikan dengan menjalankan tes menggunakan
+`.env` persis seperti CI, bukan hanya dengan membaca kodenya.
 
 Audit read-only atas kode Batch 16–23 menemukan delapan isu yang kemudian
 diperbaiki: SSRF webhook lewat redirect (kini redirect tidak diikuti), retry job
