@@ -299,6 +299,6 @@ class DeploymentCommitter
      */
     public function directoryFor(int|string $projectId, int|string $deploymentId): string
     {
-        return storage_path("app/private/sites/{$projectId}/{$deploymentId}");
+        return StorageAreas::path(StorageAreas::SITES)."/{$projectId}/{$deploymentId}";
     }
 }

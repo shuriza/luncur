@@ -262,7 +262,7 @@ class DeploymentArchiveService
      */
     public function makeStagingDirectory(): string
     {
-        $directory = storage_path('app/private/staging/'.Str::ulid());
+        $directory = StorageAreas::path(StorageAreas::STAGING).'/'.Str::ulid();
         File::ensureDirectoryExists($directory);
 
         return $directory;

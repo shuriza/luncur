@@ -800,11 +800,16 @@ arah dan butuh keputusan tersendiri.
 sebelumnya ditulis di dua tempat: `DeploymentCommitter` (penulis) dan
 `StorageMaintenanceService` (pemelihara). Kalau keduanya menyimpang, pemeliharaan
 akan menyapu direktori yang dikiranya yatim padahal penulis masih menyajikan
-darinya. Keduanya kini lewat `DeploymentCommitter::directoryFor()`, dan ada tes
-yang gagal bila rumusnya berubah. Yang tersisa tinggal `sitesRoot()` dan
-`storage_path()` untuk staging, ekspor, dan cadangan.
+darinya. Keduanya kini lewat `DeploymentCommitter::directoryFor()`.
 
-Test: 427 test / 2787 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
+Keempat area kerja — `sites`, `staging`, `exports`, `backups` — sebelumnya
+ditulis sebagai literal di enam service, sehingga penulis, penyapu, dan laporan
+kuota masing-masing punya salinan tata letaknya sendiri. Semuanya kini lewat
+`App\Services\StorageAreas`, dan ada tes yang gagal bila sebuah nama berubah.
+Object storage nanti tinggal mengubahnya menjadi prefiks kunci di satu tempat
+itu, tanpa menyentuh pemanggilnya.
+
+Test: 429 test / 2792 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
 berjalan di CI. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build
 produksi bersih.
 

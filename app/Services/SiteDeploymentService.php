@@ -430,7 +430,7 @@ class SiteDeploymentService
 
     public function deleteProjectFiles(Project $project): void
     {
-        File::deleteDirectory(storage_path("app/private/sites/{$project->id}"));
+        File::deleteDirectory(StorageAreas::path(StorageAreas::SITES)."/{$project->id}");
     }
 
     /** The caller must delete the archive after sending it. */

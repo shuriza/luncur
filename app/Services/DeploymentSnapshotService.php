@@ -153,7 +153,7 @@ class DeploymentSnapshotService
         abort_if($files->isEmpty(), 404);
 
         $directory = $this->committer->directory($project, $deployment);
-        $exports = storage_path('app/private/exports');
+        $exports = StorageAreas::path(StorageAreas::EXPORTS);
         File::ensureDirectoryExists($exports);
         $archive = tempnam($exports, 'deployment-');
         if ($archive === false) {
