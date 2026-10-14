@@ -661,8 +661,12 @@ test:browser`. Suite-nya berdiri sendiri terhadap server khusus
 
 ### Yang belum
 
-- Uji penyajian domain kustom belum ditulis; butuh fixture domain terverifikasi
-  dan pemetaan host tambahan.
+- Tidak ada. Penyajian domain kustom sudah diuji: fixture-nya memakai domain
+  terverifikasi sungguh-sungguh, dan hostname-nya dipetakan ke server tes lewat
+  resolver Chromium sendiri (`--host-resolver-rules`), sehingga permintaan benar-
+  benar datang dengan header Host itu. Tesnya divalidasi dengan negative control —
+  mengganti hostname membuatnya gagal, jadi ia tidak lolos karena jatuh ke
+  loopback.
 
 ---
 
