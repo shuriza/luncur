@@ -1,6 +1,10 @@
 /.phpunit.cache
 /bootstrap/ssr
 /node_modules
+/playwright-report
+/test-results
+/database/browser.sqlite
+/database/browser.sqlite-journal
 /public/build
 /public/fonts-manifest.dev.json
 /public/hot
