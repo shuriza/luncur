@@ -226,7 +226,21 @@ class DeploymentArchiveService
                 throw ValidationException::withMessages(['upload' => "Ukuran file {$relative} tidak dapat dibaca."]);
             }
             $extension = strtolower($file->getExtension());
-            $hash = hash_file('sha256', $file->getPathname());
+
+            /*
+             * Read the bytes once when they are needed for the text check, and
+             * hash those bytes; otherwise stream the hash so a large file is
+             * never loaded into memory. Reading for the hash and again for
+             * `isText()` read every editable file twice.
+             */
+            $needsContents = $size <= DeploymentRules::MAX_EDIT_BYTES
+                && in_array($extension, DeploymentRules::EDITABLE_EXTENSIONS, true);
+
+            $contents = $needsContents ? File::get($file->getPathname()) : null;
+            $hash = $contents !== null
+                ? hash('sha256', $contents)
+                : hash_file('sha256', $file->getPathname());
+
             if ($hash === false) {
                 throw ValidationException::withMessages(['upload' => "File {$relative} tidak dapat dibaca."]);
             }
@@ -236,9 +250,7 @@ class DeploymentArchiveService
                 'mime_type' => DeploymentRules::mimeTypeFor($extension) ?? (File::mimeType($file->getPathname()) ?: 'application/octet-stream'),
                 'size' => $size,
                 'sha256' => $hash,
-                'editable' => $size <= DeploymentRules::MAX_EDIT_BYTES
-                    && in_array($extension, DeploymentRules::EDITABLE_EXTENSIONS, true)
-                    && DeploymentRules::isText(File::get($file->getPathname())),
+                'editable' => $contents !== null && DeploymentRules::isText($contents),
             ];
         }
 
