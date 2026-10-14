@@ -613,7 +613,7 @@ artefak dan disk lokal tidak menjadi titik penuh.
 
 ## Batch 21 — Uji browser otomatis
 
-**Status:** rencana.
+**Status:** selesai (Playwright).
 
 ### Tujuan
 
@@ -635,6 +635,29 @@ terjangkau test HTTP biasa.
 ### Bukan scope
 
 - Visual regression testing lintas peramban.
+
+### Yang dikerjakan
+
+- Runner **Playwright** (`@playwright/test` + Chromium) dengan `npm run
+test:browser`. Suite-nya berdiri sendiri terhadap server khusus
+  (`tests/browser/server.mjs`) dan database SQLite-nya sendiri
+  (`database/browser.sqlite`), jadi tidak menyentuh data pengembangan.
+- Fixture dibuat oleh `BrowserFixturesSeeder` lewat jalur yang sama dengan
+  pengguna sungguhan — `ProjectService` → `SiteDeploymentService` →
+  `ProjectReleaseService` — bukan baris yang ditulis langsung ke tabel.
+- Tiga tes: header sandbox CSP pada konten yang disajikan; `document.cookie` dan
+  `localStorage` melempar pada konten itu; dan cookie sesi pengguna yang sudah
+  masuk tidak dapat dibaca dari konten, sementara sesinya sendiri tetap hidup.
+- Dua jebakan lingkungan yang perlu diketahui: Git Bash mengubah
+  `SESSION_PATH=/` menjadi path Windows (setiap halaman 500) sehingga server butuh
+  `MSYS2_ENV_CONV_EXCL`; dan Wayfinder memanggang origin URL ke dalam aset saat
+  build, sehingga aset harus dibangun ulang dengan `APP_URL` milik server tes —
+  memakai build pengembangan membuat setiap form mengirim ke port yang salah.
+
+### Yang belum
+
+- Uji penyajian domain kustom dan alur editor belum ditulis; keduanya butuh
+  fixture domain terverifikasi dan pemetaan host tambahan.
 
 ---
 
@@ -734,18 +757,14 @@ dengan 23 kapan saja. Alasan: 16/17/22 murah dan langsung menaikkan kualitas;
 
 ## Status terkini
 
-Batch 1–17, 19, 22, 23 selesai. Batch 18 (provider pembayaran), 20 (object
-storage), dan 21 (uji browser) **ditunda dengan sengaja**: masing-masing
-membutuhkan keputusan atau infrastruktur yang tidak ada di lingkungan ini
-(kredensial provider pembayaran, endpoint S3/MinIO untuk diuji, dan persetujuan
-menambah dependency runner browser). Ketiganya bukan pekerjaan mekanis —
-Batch 20 khususnya menyentuh 105 pemakaian primitif filesystem lokal di 13
-service, termasuk `rename()` atomik yang tidak punya padanan langsung di object
-storage. Mengerjakannya tanpa uji nyata hanya akan menghasilkan kode tak
-terverifikasi.
+Batch 1–19, 21–23 selesai. Batch 20 (object storage) **ditunda dengan sengaja**:
+ia menyentuh 105 pemakaian primitif filesystem lokal di 13 service, termasuk
+`rename()` atomik yang tidak punya padanan langsung di object storage, dan
+lingkungan ini belum punya Docker/WSL untuk menjalankan MinIO sebagai target uji.
+Mengerjakannya tanpa uji nyata hanya akan menghasilkan kode tak terverifikasi.
 
-Test: 409 test / 2705 asersi. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`,
-dan build produksi bersih.
+Test: 419 test / 2771 asersi (PHPUnit) plus 3 tes browser (Playwright).
+PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build produksi bersih.
 
 ## Audit & perbaikan (di luar batch)
 

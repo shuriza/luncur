@@ -1,0 +1,81 @@
+<?php
+
+namespace Database\Seeders;
+
+use App\Models\Project;
+use App\Models\User;
+use App\Services\ProjectReleaseService;
+use App\Services\ProjectService;
+use App\Services\SiteDeploymentService;
+use Illuminate\Database\Seeder;
+use Illuminate\Http\UploadedFile;
+use ZipArchive;
+
+/**
+ * Deterministic data for the browser tests.
+ *
+ * The browser suite drives a real server, so it needs a real account and a real
+ * published site — the same path a customer takes. It is seeded into a
+ * dedicated database (see `tests/browser/server.mjs`), never the development
+ * one, so running the suite cannot disturb local data.
+ */
+class BrowserFixturesSeeder extends Seeder
+{
+    public const EMAIL = 'browser@example.com';
+
+    public const PASSWORD = 'password';
+
+    public const PROJECT_SLUG = 'browser-fixture';
+
+    public function run(): void
+    {
+        $owner = User::query()->firstOrCreate(
+            ['email' => self::EMAIL],
+            [
+                'name' => 'Browser Fixture',
+                'email_verified_at' => now(),
+                'password' => self::PASSWORD,
+                'plan' => 'legacy',
+            ],
+        );
+
+        // Idempotent: a re-run replaces the fixture project rather than piling
+        // up copies with suffixed slugs.
+        $existing = Project::query()->where('slug', self::PROJECT_SLUG)->first();
+        if ($existing instanceof Project) {
+            app(ProjectService::class)->purge($existing);
+        }
+
+        $project = app(ProjectService::class)->create($owner, 'Browser Fixture', self::PROJECT_SLUG);
+
+        $deployment = app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->siteArchive());
+
+        app(ProjectReleaseService::class)->publish(
+            $project->refresh(),
+            $owner,
+            $deployment,
+            ['routing' => 'static', 'not_found' => null],
+            $project->lock_version,
+        );
+
+        $this->command->info('Fixture browser siap: '.self::EMAIL.' / '.self::PASSWORD.' di /s/'.self::PROJECT_SLUG.'/');
+    }
+
+    private function siteArchive(): UploadedFile
+    {
+        $path = tempnam(sys_get_temp_dir(), 'luncur-browser-');
+
+        $zip = new ZipArchive;
+        $zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+        $zip->addFromString('index.html', <<<'HTML'
+            <!doctype html>
+            <html lang="id">
+            <head><meta charset="utf-8"><title>Fixture</title></head>
+            <body><h1 id="fixture">Fixture content</h1></body>
+            </html>
+            HTML);
+        $zip->close();
+
+        return new UploadedFile($path, 'site.zip', 'application/zip', UPLOAD_ERR_OK, true);
+    }
+}

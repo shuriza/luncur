@@ -665,12 +665,27 @@ composer ci:check    # pemeriksaan frontend + tipe + test
 Terpisah:
 
 ```bash
-php artisan test                     # 384 test, 2595 asersi
+php artisan test                     # 419 test, 2771 asersi
 php vendor/bin/phpstan analyse       # 0 error
 php vendor/bin/pint --test           # format PHP
 npm run check                        # lint + format frontend
 npm run types:check                  # tsc --noEmit
 npm run build                        # aset produksi
+npm run test:browser                 # 3 tes browser (Playwright)
+```
+
+**Tes browser.** Klaim isolasi paling penting — konten yang disajikan tidak dapat
+membaca cookie atau storage aplikasi, meski satu origin — hanya dapat dibuktikan
+oleh peramban, karena perambanlah yang menegakkan sandbox CSP. Tes HTTP dapat
+memastikan headernya ada; hanya tes browser yang memastikan headernya benar-benar
+mengisolasi. Suite-nya berjalan terhadap server dan database SQLite-nya sendiri
+(`database/browser.sqlite`), jadi tidak menyentuh data pengembangan, dan
+fixture-nya dibuat lewat jalur yang sama dengan pengguna sungguhan, bukan baris
+yang ditulis langsung ke tabel.
+
+```bash
+npm run test:browser:install         # unduh Chromium sekali
+npm run test:browser
 ```
 
 **Gate struktural.** Suite ini memuat beberapa penjaga yang gagal saat sebuah
