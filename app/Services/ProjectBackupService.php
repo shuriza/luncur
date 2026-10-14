@@ -3,13 +3,13 @@
 namespace App\Services;
 
 use App\Concerns\ValidatesArchivePaths;
+use App\Contracts\StorageCapacity;
 use App\Models\ActivityEvent;
 use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\File;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use ZipArchive;
@@ -35,6 +35,7 @@ class ProjectBackupService
     public function __construct(
         private SiteDeploymentService $deployments,
         private ProjectService $projects,
+        private StorageCapacity $capacity,
     ) {}
 
     /**
@@ -395,10 +396,11 @@ class ProjectBackupService
      */
     public function hasRoomFor(int $bytes): bool
     {
-        $root = Storage::disk('local')->path('');
-        $free = @disk_free_space($root);
+        $free = $this->capacity->freeBytes();
 
-        if (! is_float($free)) {
+        // An unknown answer is not a full store: refusing an upload on a guess
+        // is worse than accepting one and failing loudly if it really overflows.
+        if ($free === null) {
             return true;
         }
 

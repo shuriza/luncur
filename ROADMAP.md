@@ -784,9 +784,21 @@ Catatan: angka "105 pemakaian di 13 service" yang pernah tertulis di sini tidak
 sesuai keadaan kode saat ini. Mengerjakan ini tanpa uji nyata hanya akan
 menghasilkan kode tak terverifikasi.
 
-Test: 421 test / 2778 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
-berjalan di CI, yang kini hijau. PHPStan 0 error. Pint, `vp check`, `tsc
---noEmit`, dan build produksi bersih.
+**Persiapan yang sudah dilakukan (tanpa Docker dan tanpa dependency baru).**
+Pertanyaan "berapa ruang tersisa" kini lewat kontrak
+`App\Contracts\StorageCapacity`, dengan implementasi lokal
+`LocalStorageCapacity`. Dua pemanggilnya — penjaga sebelum ekstraksi cadangan dan
+panel operator — tidak lagi menyentuh filesystem; nol jawaban berarti "tidak
+diketahui", bukan "penuh", sehingga object storage nanti tinggal mengembalikan
+`null` atau ambang yang dikonfigurasi. Ini langkah pertama menyatukan lapisan
+penyimpanan, yang merupakan prasyarat sebelum driver apa pun bisa ditukar.
+Belum dialihkan: `StorageMaintenanceService::sitesRoot()` dan pemakaian
+`storage_path()` di beberapa service, karena keduanya ikut menentukan tata letak
+arah dan butuh keputusan tersendiri.
+
+Test: 425 test / 2785 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
+berjalan di CI. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build
+produksi bersih.
 
 ## Audit & perbaikan (di luar batch)
 
