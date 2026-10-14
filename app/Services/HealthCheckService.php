@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Contracts\StorageCapacity;
 use App\Jobs\ProcessDeploymentJob;
 use App\Models\Deployment;
 use Illuminate\Support\Facades\DB;
@@ -25,6 +26,8 @@ use Throwable;
  */
 class HealthCheckService
 {
+    public function __construct(private StorageCapacity $capacity) {}
+
     /**
      * @return array{
      *     status: 'ok'|'degraded'|'down',
@@ -90,25 +93,19 @@ class HealthCheckService
     private function storage(): array
     {
         try {
-            $root = Storage::disk('local')->path('');
-
-            if (! is_dir($root)) {
-                return $this->critical('down', 'direktori penyimpanan tidak ada');
-            }
-
-            if (! is_writable($root)) {
+            if (! $this->capacity->isWritable()) {
                 return $this->critical('down', 'direktori penyimpanan tidak dapat ditulis');
             }
 
-            $free = @disk_free_space($root);
-            if (is_float($free)) {
+            $free = $this->capacity->freeBytes();
+
+            if ($free !== null) {
                 $megabytes = (int) round($free / 1048576);
                 $floor = (int) config('luncur.storage_free_floor_bytes', 1073741824);
 
                 // Low free space is an operator problem, not an outage: the
-                // disk still serves requests. Only an unwritable or missing
-                // directory takes the instance out of a load balancer, so a
-                // small host must not be reported as unable to serve.
+                // disk still serves requests, so a small host is not reported
+                // as unable to serve.
                 if ($free < $floor) {
                     return $this->critical('degraded', "ruang bebas {$megabytes} MB");
                 }

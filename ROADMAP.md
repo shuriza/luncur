@@ -809,7 +809,19 @@ kuota masing-masing punya salinan tata letaknya sendiri. Semuanya kini lewat
 Object storage nanti tinggal mengubahnya menjadi prefiks kunci di satu tempat
 itu, tanpa menyentuh pemanggilnya.
 
-Test: 429 test / 2792 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
+**Pertanyaan "bisakah ditulis" juga lewat kontrak.** `HealthCheckService`
+sebelumnya memeriksa `is_dir()` dan `is_writable()` sendiri, padahal object
+storage tidak punya direktori untuk di-stat: jawabannya ditentukan kredensial dan
+izin, bukan filesystem. Kini `StorageCapacity::isWritable()` yang
+menjawabnya, sehingga probe kesehatan bertanya tanpa menentukan caranya.
+
+Yang tersisa dan sengaja belum dialihkan: `ProcessDeploymentJob` memakai
+`Storage::disk('local')->path()` untuk membaca unggahan yang diparkir. Operasi
+`put`/`exists`/`delete`-nya punya padanan di object storage, tetapi membaca lewat
+path absolut menentukan cara ekstraksi ZIP bekerja, jadi itu butuh keputusan
+tersendiri, bukan sekadar pengalihan nama.
+
+Test: 430 test / 2794 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
 berjalan di CI. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build
 produksi bersih.
 
