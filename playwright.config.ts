@@ -11,6 +11,7 @@ import { defineConfig } from '@playwright/test';
  */
 export default defineConfig({
     testDir: './tests/browser',
+    // Only specs are tests; `fixtures.ts` is a helper the specs import.
     testMatch: '**/*.spec.ts',
     fullyParallel: false,
     workers: 1,

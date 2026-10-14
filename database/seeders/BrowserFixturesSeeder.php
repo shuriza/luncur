@@ -58,6 +58,18 @@ class BrowserFixturesSeeder extends Seeder
             $project->lock_version,
         );
 
+        // The project is addressed by its ULID, which no run can predict, so it
+        // is published for the suite rather than hard-coded into a spec.
+        file_put_contents(
+            storage_path('framework/browser-fixtures.json'),
+            json_encode([
+                'email' => self::EMAIL,
+                'password' => self::PASSWORD,
+                'slug' => self::PROJECT_SLUG,
+                'projectId' => $project->id,
+            ], JSON_PRETTY_PRINT),
+        );
+
         $this->command->info('Fixture browser siap: '.self::EMAIL.' / '.self::PASSWORD.' di /s/'.self::PROJECT_SLUG.'/');
     }
 

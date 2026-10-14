@@ -648,6 +648,11 @@ test:browser`. Suite-nya berdiri sendiri terhadap server khusus
 - Tiga tes: header sandbox CSP pada konten yang disajikan; `document.cookie` dan
   `localStorage` melempar pada konten itu; dan cookie sesi pengguna yang sudah
   masuk tidak dapat dibaca dari konten, sementara sesinya sendiri tetap hidup.
+- Alur editor: draf bertahan di IndexedDB melewati reload, tetapi tidak dipakai
+  otomatis — editor menahan berkas seperti yang disajikan sampai pengunjung
+  menekan **Pulihkan**, sehingga revisi usang tidak tergabung tanpa sengaja.
+  Preview juga diuji: iframe-nya tersandbox tanpa `allow-same-origin` dan sungguh
+  merender situsnya.
 - Dua jebakan lingkungan yang perlu diketahui: Git Bash mengubah
   `SESSION_PATH=/` menjadi path Windows (setiap halaman 500) sehingga server butuh
   `MSYS2_ENV_CONV_EXCL`; dan Wayfinder memanggang origin URL ke dalam aset saat
@@ -656,8 +661,8 @@ test:browser`. Suite-nya berdiri sendiri terhadap server khusus
 
 ### Yang belum
 
-- Uji penyajian domain kustom dan alur editor belum ditulis; keduanya butuh
-  fixture domain terverifikasi dan pemetaan host tambahan.
+- Uji penyajian domain kustom belum ditulis; butuh fixture domain terverifikasi
+  dan pemetaan host tambahan.
 
 ---
 
