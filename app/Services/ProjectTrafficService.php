@@ -131,4 +131,37 @@ class ProjectTrafficService
             ])
             ->all());
     }
+
+    /**
+     * Stream the same rows as {@see exportRows()} without materialising them.
+     *
+     * `project_traffic_days` holds one row per path per day, so a busy site over
+     * ninety days is large enough that building the whole array before the CSV
+     * is written — while the response is already streaming — risks running out
+     * of memory for no reason. `lazyById` pages through the rows instead.
+     *
+     * @return \Generator<int, array{day: string, path: string, views: int}>
+     */
+    public function streamRows(Project $project, int $days): \Generator
+    {
+        if (! in_array($days, [7, 30, 90], true)) {
+            throw new \InvalidArgumentException('Rentang analytics hanya mendukung 7, 30, atau 90 hari.');
+        }
+
+        $today = CarbonImmutable::now('UTC')->startOfDay();
+
+        $rows = DB::table('project_traffic_days')
+            ->where('project_id', $project->id)
+            ->whereBetween('day', [$today->subDays($days - 1)->toDateString(), $today->toDateString()])
+            ->orderBy('day')
+            ->orderBy('path');
+
+        foreach ($rows->lazyById(1000) as $row) {
+            yield [
+                'day' => (string) $row->day,
+                'path' => (string) $row->path,
+                'views' => (int) $row->views,
+            ];
+        }
+    }
 }

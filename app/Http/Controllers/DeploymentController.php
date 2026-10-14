@@ -19,6 +19,16 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class DeploymentController extends Controller
 {
+    /**
+     * How many recent revisions the compare page offers in its picker.
+     *
+     * Revisions are immutable and never deleted individually, so a busy project
+     * accumulates thousands; loading all of them into a dropdown both cost a
+     * full table read and was unusable. The selected base is added explicitly
+     * when it falls outside this window.
+     */
+    private const COMPARE_OPTION_LIMIT = 100;
+
     public function __construct(
         private SiteDeploymentService $deployments,
         private ProjectReleaseService $releases,
@@ -184,16 +194,30 @@ class DeploymentController extends Controller
             }
         }
 
+        $options = $project->deployments()->latest('id')
+            ->limit(self::COMPARE_OPTION_LIMIT)
+            ->get(['id', 'source', 'published_at'])
+            ->map(fn (Deployment $item): array => [
+                'id' => $item->id,
+                'source' => $item->source,
+                'publishedAt' => $item->published_at->toIso8601String(),
+                'isCurrent' => $item->id === $project->working_deployment_id,
+            ])
+            ->all();
+
+        // The selected base must be selectable even when it predates the window.
+        if (! in_array($base->id, array_column($options, 'id'), true)) {
+            $options[] = [
+                'id' => $base->id,
+                'source' => $base->source,
+                'publishedAt' => $base->published_at->toIso8601String(),
+                'isCurrent' => $base->id === $project->working_deployment_id,
+            ];
+        }
+
         return Inertia::render('projects/compare', [
             'project' => ['id' => $project->id, 'name' => $project->name, 'slug' => $project->slug],
-            'deployments' => $project->deployments()->latest('id')
-                ->get(['id', 'source', 'published_at'])
-                ->map(fn (Deployment $item): array => [
-                    'id' => $item->id,
-                    'source' => $item->source,
-                    'publishedAt' => $item->published_at->toIso8601String(),
-                    'isCurrent' => $item->id === $project->working_deployment_id,
-                ])->values(),
+            'deployments' => array_values($options),
             'baseId' => $base->id,
             'targetId' => $deployment->id,
             'summary' => $summary,

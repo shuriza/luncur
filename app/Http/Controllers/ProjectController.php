@@ -248,17 +248,18 @@ class ProjectController extends Controller
         abort_unless($project->user_id === $request->user()->id, 403);
         $days = $request->integer('days', ProjectTrafficService::WINDOW_DAYS);
         abort_unless(in_array($days, [7, 30, 90], true), 422);
-        $rows = $this->traffic->exportRows($project, $days);
         $filename = $project->slug.'-analytics-'.$days.'d.csv';
 
-        return response()->streamDownload(static function () use ($rows): void {
+        // The rows are streamed from the database straight into the CSV, so the
+        // response never holds the whole period in memory.
+        return response()->streamDownload(function () use ($project, $days): void {
             $output = fopen('php://output', 'wb');
             if ($output === false) {
                 return;
             }
             fwrite($output, "\xEF\xBB\xBF");
             fputcsv($output, ['Tanggal UTC', 'Path', 'Tampilan'], ',', '"', '\\');
-            foreach ($rows as $row) {
+            foreach ($this->traffic->streamRows($project, $days) as $row) {
                 fputcsv($output, [$row['day'], $row['path'], $row['views']], ',', '"', '\\');
             }
             fclose($output);
