@@ -671,14 +671,18 @@ php vendor/bin/pint --test           # format PHP
 npm run check                        # lint + format frontend
 npm run types:check                  # tsc --noEmit
 npm run build                        # aset produksi
-npm run test:browser                 # 3 tes browser (Playwright)
+npm run test:browser                 # 5 tes browser (Playwright)
 ```
 
 **Tes browser.** Klaim isolasi paling penting — konten yang disajikan tidak dapat
 membaca cookie atau storage aplikasi, meski satu origin — hanya dapat dibuktikan
 oleh peramban, karena perambanlah yang menegakkan sandbox CSP. Tes HTTP dapat
 memastikan headernya ada; hanya tes browser yang memastikan headernya benar-benar
-mengisolasi. Suite-nya berjalan terhadap server dan database SQLite-nya sendiri
+mengisolasi. Hal yang sama berlaku untuk ruang editor: draf disimpan di IndexedDB
+dan preview berjalan di iframe tersandbox, dua hal yang tidak terjangkau sama
+sekali oleh tes HTTP.
+
+Suite-nya berjalan terhadap server dan database SQLite-nya sendiri
 (`database/browser.sqlite`), jadi tidak menyentuh data pengembangan, dan
 fixture-nya dibuat lewat jalur yang sama dengan pengguna sungguhan, bukan baris
 yang ditulis langsung ke tabel.

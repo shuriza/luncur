@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { browserFixture, browserOrigin, signIn } from './fixtures';
 
 /**
  * The isolation promise, checked in a real browser.
@@ -9,7 +10,7 @@ import { expect, test } from '@playwright/test';
  * because it is the browser that enforces the sandbox. An HTTP test can assert
  * the header is present; only this can assert the header actually isolates.
  */
-const SLUG = 'browser-fixture';
+const SLUG = browserFixture.slug;
 
 test.describe('served content isolation', () => {
     test('content is served with a sandbox CSP and without frame-busting headers', async ({
@@ -35,11 +36,12 @@ test.describe('served content isolation', () => {
         // Give the browser a cookie on the application origin, then load served
         // content from that same origin. If the sandbox did not isolate it, the
         // document could read this cookie.
+        // `addCookies` needs an absolute URL, and the port is chosen per run.
         await page.context().addCookies([
             {
                 name: 'luncur_probe',
                 value: 'secret',
-                url: 'http://127.0.0.1:8001/',
+                url: browserOrigin(),
             },
         ]);
 
@@ -80,12 +82,7 @@ test.describe('session isolation', () => {
     }) => {
         // Signing in really happens in the browser, so the session cookie this
         // test then tries to steal is a genuine one rather than a header.
-        await page.goto('/login');
-        await page.locator('input[name="email"]').fill('browser@example.com');
-        await page.locator('input[name="password"]').fill('password');
-        await page.locator('[data-test="login-button"]').click();
-
-        await expect(page).toHaveURL(/\/dashboard/);
+        await signIn(page);
         await expect(page.locator('body')).toContainText('Browser Fixture');
 
         const cookies = await page.context().cookies();
