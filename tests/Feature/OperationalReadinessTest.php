@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Billing\CheckoutProviderManager;
+use App\Billing\ManualCheckoutProvider;
 use App\Jobs\ProcessDeploymentJob;
 use App\Models\Deployment;
 use App\Models\User;
@@ -111,6 +113,46 @@ class OperationalReadinessTest extends TestCase
             ->assertJsonPath('status', 'degraded')
             ->assertJsonPath('checks.mail.status', 'degraded')
             ->assertJsonPath('checks.mail.severity', 'advisory');
+    }
+
+    /**
+     * A disk that is filling up is an operator problem, not an outage: it still
+     * serves requests, so it must not pull the instance out of rotation. Only a
+     * store that cannot be written at all can. Without this distinction a small
+     * host — a CI runner, a modest VPS — reports itself unable to serve while
+     * serving perfectly well.
+     */
+    public function test_low_disk_space_degrades_but_does_not_block_readiness(): void
+    {
+        config(['luncur.storage_free_floor_bytes' => PHP_INT_MAX]);
+
+        $this->getJson('/readyz')
+            ->assertOk()
+            ->assertJsonPath('ready', true);
+
+        $this->getJson('/healthz')
+            ->assertOk()
+            ->assertJsonPath('checks.storage.status', 'degraded')
+            ->assertJsonPath('checks.storage.severity', 'critical');
+    }
+
+    /**
+     * An empty provider setting means "no provider configured", not "a provider
+     * class named the empty string". A fresh install copies `.env.example`,
+     * where the key is present but blank, and must not 500 on the plans page.
+     */
+    public function test_an_empty_checkout_provider_falls_back_to_the_manual_provider(): void
+    {
+        config(['luncur.checkout_provider' => '']);
+
+        $this->assertInstanceOf(
+            ManualCheckoutProvider::class,
+            app(CheckoutProviderManager::class)->driver(),
+        );
+
+        $this->actingAs(User::factory()->create())
+            ->get('/settings/plans')
+            ->assertOk();
     }
 
     /**

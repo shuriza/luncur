@@ -22,7 +22,14 @@ class CheckoutProviderManager
     {
         $class = config('luncur.checkout_provider', ManualCheckoutProvider::class);
 
-        if (! is_string($class) || ! class_exists($class)) {
+        // An empty value means "no provider configured", not "a provider named
+        // the empty string": a fresh install copies .env.example, where the key
+        // is present but blank, and must still fall back to the manual provider.
+        if (! is_string($class) || $class === '') {
+            $class = ManualCheckoutProvider::class;
+        }
+
+        if (! class_exists($class)) {
             throw new InvalidArgumentException(
                 'Konfigurasi luncur.checkout_provider menunjuk kelas yang tidak ada.',
             );
