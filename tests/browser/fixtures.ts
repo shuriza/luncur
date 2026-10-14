@@ -10,6 +10,17 @@ import type { Page } from '@playwright/test';
  * writes it out (see `BrowserFixturesSeeder`) rather than any spec hard-coding
  * a value that would not survive the next `migrate`.
  */
+
+/**
+ * The port the suite's own server answers on.
+ *
+ * Defined once because three places need the same number: the Playwright base
+ * URL, the readiness probe, and the cookie origin. When they disagree the server
+ * listens on one port while the tests drive another, which fails as an
+ * unhelpful timeout rather than as a mismatch.
+ */
+export const BROWSER_PORT = process.env.BROWSER_PORT ?? '8001';
+
 const fixture = JSON.parse(
     readFileSync(
         resolve(process.cwd(), 'storage/framework/browser-fixtures.json'),
@@ -30,7 +41,7 @@ export const browserFixture = fixture;
  * which cannot be hard-coded because the port is chosen per run.
  */
 export function browserOrigin(): string {
-    return `http://127.0.0.1:${process.env.BROWSER_PORT ?? '8001'}`;
+    return `http://127.0.0.1:${BROWSER_PORT}`;
 }
 
 /**
