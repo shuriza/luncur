@@ -752,7 +752,10 @@ dikerjakan: deteksi konten kini memakai header penanda eksplisit
 (`X-Luncur-Content`) alih-alih menebak dari teks CSP — sehingga redirect dari
 konten yang disajikan tetap bisa di-embed pratinjau — dan guard SSRF kini
 menangani IPv4-mapped IPv6 serta bentuk IPv4 alternatif (`2130706433`,
-`0x7f000001`, `0177.0.0.1`).
+`0x7f000001`, `0177.0.0.1`). Sisa temuan performa juga sudah dikerjakan: jumlah
+revisi dasbor memakai satu `COUNT`, pemilih revisi halaman banding dibatasi 100
+(dengan base terpilih selalu disertakan), dan ekspor CSV analitik men-_stream_
+baris dari basis data alih-alih memuat seluruh periode ke memori.
 
 ## Definisi selesai per batch
 

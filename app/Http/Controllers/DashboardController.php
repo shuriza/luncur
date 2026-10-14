@@ -91,7 +91,7 @@ class DashboardController extends Controller
                 'projects' => $user->projects()->count(),
                 'published' => $user->projects()->whereNotNull('published_release_id')->whereNull('suspended_at')->count(),
                 'draft' => $user->projects()->whereNull('published_release_id')->whereNull('suspended_at')->count(),
-                'deployments' => $user->projects()->withCount('deployments')->get()->sum('deployments_count'),
+                'deployments' => $this->deploymentCount($user->id),
                 'storageBytes' => $this->storageUsage($user->id),
                 'storageLimit' => app(AccountPlanService::class)->storageLimit($user),
                 // The key and the label must describe the same plan. The label
@@ -112,5 +112,22 @@ class DashboardController extends Controller
             ->join('projects', 'projects.id', '=', 'deployments.project_id')
             ->where('projects.user_id', $userId)
             ->sum('deployments.total_size');
+    }
+
+    /**
+     * Count a user's revisions in one query.
+     *
+     * The previous form hydrated every project just to add up a count column.
+     * Trashed projects are excluded here to match `$user->projects()`, which
+     * carries the soft-delete scope; `storageUsage()` deliberately keeps them,
+     * because trashed files still occupy space until purged.
+     */
+    private function deploymentCount(int $userId): int
+    {
+        return (int) Deployment::query()
+            ->join('projects', 'projects.id', '=', 'deployments.project_id')
+            ->where('projects.user_id', $userId)
+            ->whereNull('projects.deleted_at')
+            ->count();
     }
 }

@@ -174,6 +174,32 @@ class ProjectAnalyticsTest extends TestCase
         $this->actingAs(User::factory()->create())->get(route('projects.show', $project))->assertForbidden();
     }
 
+    public function test_compare_page_caps_the_revision_picker_but_keeps_the_selected_base(): void
+    {
+        $owner = User::factory()->create(['plan' => 'legacy']);
+        $project = app(ProjectService::class)->create($owner, 'Picker cap', 'picker-cap');
+        $service = app(SiteDeploymentService::class);
+
+        $first = $service->deployUpload($project, $owner, $this->zipUpload(['index.html' => '<h1>One</h1>']));
+
+        // Push well past the picker cap of 100 revisions.
+        $latest = $first;
+        for ($i = 0; $i < 105; $i++) {
+            $latest = $service->deployUpload($project, $owner, $this->zipUpload(['index.html' => "<h1>Rev {$i}</h1>"]));
+        }
+
+        // Comparing the newest against a base that predates the window: the base
+        // must still be offered, or the page cannot describe what it compared.
+        $this->actingAs($owner)->get(route('deployments.compare', ['project' => $project, 'deployment' => $latest, 'base' => $first->id]))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('projects/compare')
+                ->where('baseId', $first->id)
+                ->where('deployments', fn ($options): bool => count($options) === 101
+                    && in_array($first->id, collect($options)->pluck('id')->all(), true)
+                    && in_array($latest->id, collect($options)->pluck('id')->all(), true)));
+    }
+
     public function test_range_csv_and_membership_permissions(): void
     {
         $owner = User::factory()->create(['plan' => 'studio']);
