@@ -58,7 +58,10 @@ class StorageMaintenanceService
         // the owner map is built without the soft-delete scope.
         $owners = Project::withTrashed()->pluck('user_id', 'id')->all();
 
-        foreach (Deployment::query()->with('files')->cursor() as $deployment) {
+        // `lazy()` chunks and eager-loads, where `cursor()` streams rows one by
+        // one and therefore ignores `with('files')` — which turned the file
+        // check below into one query per deployment.
+        foreach (Deployment::query()->with('files')->lazy() as $deployment) {
             $projectId = (string) $deployment->project_id;
 
             if (! array_key_exists($projectId, $owners)) {

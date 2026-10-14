@@ -55,8 +55,10 @@ class EntitlementResolver
      */
     public function grantingSubscription(User $user): ?Subscription
     {
-        return $user->subscriptions()
-            ->get()
+        // Read the relation, not a fresh query: a caller that eager-loaded
+        // subscriptions pays nothing here, and one that did not still loads them
+        // once and reuses the result.
+        return $user->subscriptions
             ->sortByDesc('created_at')
             ->first(fn (Subscription $subscription): bool => $subscription->grantsEntitlement());
     }
@@ -68,7 +70,7 @@ class EntitlementResolver
      */
     public function paymentStatus(User $user): ?string
     {
-        $subscription = $user->subscriptions()->latest('created_at')->first();
+        $subscription = $user->subscriptions->sortByDesc('created_at')->first();
 
         return $subscription?->status;
     }

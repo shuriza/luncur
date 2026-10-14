@@ -76,6 +76,11 @@ class OperatorController extends Controller
                 ]),
             'accounts' => User::query()
                 ->withCount('projects')
+                ->with('subscriptions')
+                // `effectivePlanKey()` and `paymentStatus()` each read the
+                // account's subscriptions. Without this the relation is loaded
+                // twice per account — two round trips for every row, on a panel
+                // that lists a hundred of them.
                 ->latest('created_at')
                 ->limit(100)
                 ->get(['id', 'name', 'email', 'plan', 'entitlement_override', 'entitlement_override_reason', 'entitlement_override_at'])

@@ -1259,6 +1259,59 @@ class OperationsTest extends TestCase
         $this->assertStringNotContainsString('GAGAL', $output);
     }
 
+    /**
+     * The panel lists up to a hundred projects and a hundred accounts. Counting
+     * a relation inside that list instead of in the query itself adds one round
+     * trip per row — a hundred extra queries on every load, which is how the
+     * panel was originally written. The count is asserted, not the timing, so
+     * the regression fails here rather than as a slow page in production.
+     */
+    public function test_the_operator_panel_loads_each_list_in_one_query(): void
+    {
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+
+        foreach (range(1, 5) as $index) {
+            $owner = User::factory()->create();
+            $project = $this->makeProject($owner, "Proyek {$index}", "proyek-{$index}");
+            app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload("<h1>{$index}</h1>"));
+        }
+
+        DB::connection()->enableQueryLog();
+
+        $this->actingAs($operator)->get(route('operator.index'))->assertOk();
+
+        $queries = DB::connection()->getQueryLog();
+        DB::connection()->disableQueryLog();
+
+        // A fixed number, not one that grows with the lists. Asserting an exact
+        // count would break on any unrelated query, so the panel is loaded twice
+        // with a longer list and the two counts are compared: an N+1 shows up as
+        // a difference, whatever the baseline happens to be.
+        $baseline = count($queries);
+
+        foreach (range(6, 12) as $index) {
+            $owner = User::factory()->create();
+            $project = $this->makeProject($owner, "Proyek {$index}", "proyek-{$index}");
+            app(SiteDeploymentService::class)->deployUpload($project, $owner, $this->htmlUpload("<h1>{$index}</h1>"));
+        }
+
+        DB::connection()->flushQueryLog();
+        DB::connection()->enableQueryLog();
+
+        $this->actingAs($operator)->get(route('operator.index'))->assertOk();
+
+        $grown = DB::connection()->getQueryLog();
+        DB::connection()->disableQueryLog();
+
+        $this->assertSame(
+            $baseline,
+            count($grown),
+            'Panel operator kembali ke N+1: '.count($grown).' kueri untuk 12 proyek, sebelumnya '.$baseline.' untuk 5.',
+        );
+    }
+
     public function test_the_operator_and_storage_pages_are_limited_to_their_audience(): void
     {
         config(['luncur.operator_emails' => ['operator@example.test']]);
