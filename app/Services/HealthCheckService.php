@@ -54,7 +54,10 @@ class HealthCheckService
     public function ready(array $checks): bool
     {
         foreach ($checks as $check) {
-            if ($check['severity'] === 'critical' && $check['status'] !== 'ok') {
+            // `degraded` means an operator has to act, not that the instance has
+            // stopped serving. Only a component that is actually down puts the
+            // instance out of rotation.
+            if ($check['severity'] === 'critical' && $check['status'] === 'down') {
                 return false;
             }
         }
@@ -100,12 +103,13 @@ class HealthCheckService
             $free = @disk_free_space($root);
             if (is_float($free)) {
                 $megabytes = (int) round($free / 1048576);
-                $limit = (int) config('luncur.account_storage_bytes', 10737418240);
+                $floor = (int) config('luncur.storage_free_floor_bytes', 1073741824);
 
-                // Below twice the per-account ceiling there is no longer room
-                // for one full account, which is the point at which an operator
-                // has to act.
-                if ($free < $limit * 2) {
+                // Low free space is an operator problem, not an outage: the
+                // disk still serves requests. Only an unwritable or missing
+                // directory takes the instance out of a load balancer, so a
+                // small host must not be reported as unable to serve.
+                if ($free < $floor) {
                     return $this->critical('degraded', "ruang bebas {$megabytes} MB");
                 }
 

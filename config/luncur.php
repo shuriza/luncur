@@ -64,6 +64,11 @@ return [
     */
     'content_origin' => rtrim((string) env('LUNCUR_CONTENT_URL', ''), '/'),
 
+    // Free space below which the readiness probe reports storage as `degraded`.
+    // It is an operator warning, not an outage: the disk still serves requests,
+    // so this does not take the instance out of rotation.
+    'storage_free_floor_bytes' => (int) env('LUNCUR_STORAGE_FREE_FLOOR_MB', 1024) * 1048576,
+
     'custom_domain_target' => rtrim((string) env('LUNCUR_CUSTOM_DOMAIN_TARGET', ''), '.'),
 
     /*
