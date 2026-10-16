@@ -30,10 +30,18 @@ final class StorageAreas
     public const INCOMING = 'incoming';
 
     /**
-     * The absolute path of one area.
+     * The key an area's content lives under.
+     *
+     * On a local disk this reads back as an absolute path, which is why the
+     * callers that still walk it with directory primitives keep working. On
+     * object storage it is a prefix. Either way the layout is spelled once.
      */
     public static function path(string $area): string
     {
-        return storage_path('app/private/'.$area);
+        if (ContentDisk::isLocal()) {
+            return storage_path('app/private/'.$area);
+        }
+
+        return $area;
     }
 }

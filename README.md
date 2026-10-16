@@ -803,9 +803,12 @@ membuat revisi kedua bila pesannya dikirim ulang, jadi `systemctl restart` aman.
 Dua hal yang perlu dicadangkan, dan keduanya harus konsisten satu sama lain:
 
 1. **Database** — metadata proyek, rilis, revisi, anggota, dan token.
-2. **`storage/app/private`** — byte konten. `sites/` adalah satu-satunya salinan
-   isi revisi; `backups/`, `exports/`, `staging/`, dan `deployments/incoming/`
-   adalah area sementara dan tidak perlu dicadangkan.
+2. **`storage/app/private`** — byte konten, bila `LUNCUR_CONTENT_DISK=local`
+   (bawaan). `sites/` adalah satu-satunya salinan isi revisi; `backups/`,
+   `exports/`, `staging/`, dan `deployments/incoming/` adalah area sementara
+   dan tidak perlu dicadangkan. Bila disk konten adalah object storage, yang
+   perlu dicadangkan adalah bucket-nya, dan langkah `tar` di bawah tidak
+   berlaku.
 
 ```bash
 # Contoh dump harian.
