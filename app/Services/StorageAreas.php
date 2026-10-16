@@ -32,16 +32,23 @@ final class StorageAreas
     /**
      * The key an area's content lives under.
      *
-     * On a local disk this reads back as an absolute path, which is why the
-     * callers that still walk it with directory primitives keep working. On
-     * object storage it is a prefix. Either way the layout is spelled once.
+     * On an object store this would answer with a prefix instead of a path, and
+     * that is the shape the eventual port needs. It refuses to, for now: the
+     * callers have not been ported, and handing a bare prefix to code that
+     * still calls `File::isDirectory()` would resolve it against the working
+     * directory — writing tenant content where nothing looks for it, with no
+     * error anywhere. Refusing is the honest answer until the port lands.
      */
     public static function path(string $area): string
     {
-        if (ContentDisk::isLocal()) {
-            return storage_path('app/private/'.$area);
+        if (! ContentDisk::isLocal()) {
+            throw new \RuntimeException(
+                'Disk konten "'.ContentDisk::name().'" belum didukung: area penyimpanan '
+                .'masih dijalankan dengan operasi direktori. Pakai disk lokal '
+                .'(LUNCUR_CONTENT_DISK=local) sampai pemanggilnya diporting.',
+            );
         }
 
-        return $area;
+        return storage_path('app/private/'.$area);
     }
 }
