@@ -10,6 +10,7 @@ use App\Services\StorageAreas;
 use Aws\S3\Exception\S3Exception;
 use Aws\S3\S3Client;
 use Illuminate\Support\Facades\Storage;
+use RuntimeException;
 use Tests\TestCase;
 
 /**
@@ -58,21 +59,23 @@ class ObjectStorageFoundationTest extends TestCase
     {
         $this->assertFalse(ContentDisk::isLocal());
         $this->assertSame('luncur-object-test', ContentDisk::name());
+        $this->assertFalse(ContentDisk::supportsNonLocal());
+        $this->assertFalse(ContentDisk::isUsable());
     }
 
-    public function test_areas_become_key_prefixes_rather_than_paths(): void
+    /**
+     * The prefix shape is what the port needs, but it is deliberately not
+     * served yet: see `ContentDisk::supportsNonLocal()`. Handing a bare prefix
+     * to callers that still use directory primitives would resolve it against
+     * the working directory, so the refusal is the contract until they are
+     * ported.
+     */
+    public function test_areas_refuse_to_resolve_while_callers_are_unported(): void
     {
-        $this->assertSame('sites', StorageAreas::path(StorageAreas::SITES));
-        $this->assertSame('staging', StorageAreas::path(StorageAreas::STAGING));
-        $this->assertSame('exports', StorageAreas::path(StorageAreas::EXPORTS));
-        $this->assertSame('backups', StorageAreas::path(StorageAreas::BACKUPS));
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessageMatches('/belum didukung/');
 
-        // A prefix is what the driver expects; a path would be a Windows or
-        // POSIX absolute path baked into a key.
-        $this->assertStringNotContainsString(
-            DIRECTORY_SEPARATOR,
-            StorageAreas::path(StorageAreas::SITES),
-        );
+        StorageAreas::path(StorageAreas::SITES);
     }
 
     public function test_the_content_disk_reads_and_writes_through_the_driver(): void

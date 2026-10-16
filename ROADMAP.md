@@ -841,13 +841,20 @@ tersendiri, bukan sekadar pengalihan nama.
 
 ### Fondasi object storage yang kini ada
 
-Empat hal ditambahkan tanpa mengubah perilaku instalasi yang memakai disk lokal:
+Empat hal ditambahkan. Tidak ada yang mengubah perilaku instalasi yang memakai
+disk lokal, dan satu di antaranya justru mencegah konfigurasi yang belum siap:
 
 - **`App\Services\ContentDisk`** — satu sumber untuk "disk mana yang menyimpan
-  konten", dibaca dari `LUNCUR_CONTENT_DISK`. Dipakai untuk mengalihkan
-  `StorageAreas::path()`: di disk lokal ia tetap mengembalikan path absolut
-  sehingga pemanggil lama tetap jalan, dan di object storage ia mengembalikan
-  prefiks kunci.
+  konten", dibaca dari `LUNCUR_CONTENT_DISK`.
+- **`StorageAreas::path()` menolak disk non-lokal.** Awalnya ia mengembalikan
+  prefiks kunci, tetapi pemanggilnya belum diporting: prefiks telanjang itu
+  akan dioper ke `File::isDirectory()`, `moveDirectory()`, dan
+  `DIRECTORY_SEPARATOR`, lalu diselesaikan terhadap direktori kerja — konten
+  tenant ditulis ke tempat yang tidak ada yang memeriksanya, tanpa satu pun
+  error. Setengah-status itu lebih berbahaya daripada tidak ada fitur, jadi ia
+  kini melempar dengan pesan yang menyuruh memakai disk lokal, dan
+  `ContentDisk::supportsNonLocal()` adalah satu baris yang dibalik saat
+  pemanggilnya selesai diporting.
 - **`App\Services\ObjectStorageCapacity`** — implementasi `StorageCapacity`
   kedua. `freeBytes()` mengembalikan `null` (bucket tak bisa diukur; `null`
   berarti "tidak tahu", bukan "penuh"), dan `isWritable()` dijawab dengan
@@ -866,7 +873,7 @@ Empat hal ditambahkan tanpa mengubah perilaku instalasi yang memakai disk lokal:
   kurang. Divalidasi dua arah: tanpa bucket ia **gagal** (jadi ia sungguh
   memakai S3, bukan jatuh ke disk lokal), dan tanpa server ia **skip**.
 
-Test: 446 test / 2832 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
+Test: 446 test / 2831 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
 berjalan di CI. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build
 produksi bersih.
 
