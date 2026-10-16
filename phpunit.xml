@@ -32,5 +32,15 @@
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>
+        <!--
+            Where the object-storage tests look for an S3-compatible server.
+            They skip when nothing is listening there, so a machine without the
+            mock stays green; these only say where to look.
+        -->
+        <env name="S3_OBJECT_TEST_ENDPOINT" value="http://127.0.0.1:5000"/>
+        <env name="S3_OBJECT_TEST_BUCKET" value="luncur-object-test"/>
+        <env name="S3_OBJECT_TEST_KEY" value="test"/>
+        <env name="S3_OBJECT_TEST_SECRET" value="test"/>
+        <env name="S3_OBJECT_TEST_REGION" value="us-east-1"/>
     </php>
 </phpunit>

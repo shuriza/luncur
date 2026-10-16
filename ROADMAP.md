@@ -590,7 +590,7 @@ polling.
 
 ## Batch 20 — Dukungan object storage (S3)
 
-**Status:** rencana. Prasyarat skala horizontal.
+**Status:** fondasi selesai; porting pemanggil belum. Prasyarat skala horizontal.
 
 ### Tujuan
 
@@ -772,22 +772,28 @@ dengan 23 kapan saja. Alasan: 16/17/22 murah dan langsung menaikkan kualitas;
 
 ## Status terkini
 
-Batch 1–19, 21–23 selesai. Batch 20 (object storage) **ditunda dengan sengaja**.
-Alasannya ada dua, dan keduanya bersifat infrastruktur:
+Batch 1–19, 21–23 selesai. Batch 20 (object storage) **mulai dikerjakan dari
+fondasinya**; porting pemanggilnya belum selesai.
 
-1. Belum ada target uji: mesin ini tidak punya Docker, Podman, maupun WSL, jadi
-   MinIO tidak dapat dijalankan. Driver Flysystem S3
-   (`league/flysystem-aws-s3-v3`) juga belum terpasang — baru berstatus saran di
-   `composer.lock`. Menambah dependency menunggu persetujuan.
-2. Kode belum menggunakan satu disk pun: tidak ada `disk('s3')` di aplikasi. Yang
-   ada hanyalah 10 pemakaian primitif filesystem (`rename`, `unlink`, `copy`, …
-   ) di 8 file dan 8 pemakaian facade `Storage` di 4 file, semuanya ke disk
-   `local`. Jadi pekerjaannya adalah menyaluruhkan lapisan penyimpanan menjadi
-   satu abstraksi, bukan sekadar mengganti driver.
+### Dua alasan penundaan yang sudah tidak berlaku
+
+Batch ini pernah ditunda dengan sengaja karena tidak ada target uji dan
+dependency-nya belum terpasang. Keduanya kini teratasi:
+
+- **Target uji ada tanpa Docker.** `moto_server` (Python) menjalankan server
+  S3-compatible sebagai proses biasa. Dua kandidat lain gugur setelah diuji,
+  dan alasannya dicatat agar tidak dicoba ulang: `s3rver` (npm) menolak
+  `CopySource` ter-encode — format yang dipakai AWS SDK — sehingga `copy` dan
+  `move` Flysystem gagal, padahal keduanya inti dari publish dan restore;
+  MinIO AIStor menolak setiap operasi dengan `AccessDenied: No license is
+installed`, karena rilis yang masih bisa diunduh memakai lisensi berbayar.
+- **Dependency terpasang:** `league/flysystem-aws-s3-v3` ^3.35 dan
+  `aws/aws-sdk-php` ^3.401 — persis versi yang disyaratkan `composer.lock`.
 
 Catatan: angka "105 pemakaian di 13 service" yang pernah tertulis di sini tidak
-sesuai keadaan kode saat ini. Mengerjakan ini tanpa uji nyata hanya akan
-menghasilkan kode tak terverifikasi.
+sesuai keadaan kode saat ini. Pengukuran ulang menemukan **10 berkas dengan 47
+pemakaian primitif filesystem**, dan `ContentStoreUsageTest` kini menjaga
+angkanya.
 
 **Persiapan yang sudah dilakukan (tanpa Docker dan tanpa dependency baru).**
 Pertanyaan "berapa ruang tersisa" kini lewat kontrak
@@ -833,7 +839,34 @@ Yang tersisa dan sengaja belum dialihkan: `ProcessDeploymentJob` memakai
 path absolut menentukan cara ekstraksi ZIP bekerja, jadi itu butuh keputusan
 tersendiri, bukan sekadar pengalihan nama.
 
-Test: 435 test / 2813 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
+### Fondasi object storage yang kini ada
+
+Empat hal ditambahkan tanpa mengubah perilaku instalasi yang memakai disk lokal:
+
+- **`App\Services\ContentDisk`** — satu sumber untuk "disk mana yang menyimpan
+  konten", dibaca dari `LUNCUR_CONTENT_DISK`. Dipakai untuk mengalihkan
+  `StorageAreas::path()`: di disk lokal ia tetap mengembalikan path absolut
+  sehingga pemanggil lama tetap jalan, dan di object storage ia mengembalikan
+  prefiks kunci.
+- **`App\Services\ObjectStorageCapacity`** — implementasi `StorageCapacity`
+  kedua. `freeBytes()` mengembalikan `null` (bucket tak bisa diukur; `null`
+  berarti "tidak tahu", bukan "penuh"), dan `isWritable()` dijawab dengan
+  menulis lalu menghapus satu kunci kecil, karena hanya itu cara jujur
+  mengetahui kredensial dan izin. Probe tidak pernah melempar: `/readyz` yang
+  melempar akan dibaca sebagai pemadaman.
+- **`tests/Unit/ContentStoreUsageTest`** — penjaga yang menolak primitif
+  filesystem baru di `app/`, dengan allowlist berisi 10 berkas dan jumlah
+  pemakaian terukur per berkas. Jumlah yang naik menggagalkan penjaga; yang
+  turun tidak, sehingga porting bisa menghapus entri sambil berjalan. Divalidasi
+  dengan negative control: menambah dua pemakaian pada berkas bersih
+  menggagalkannya.
+- **`tests/Feature/ObjectStorageFoundationTest`** — 7 tes yang berjalan
+  melawan server S3 sungguhan. Ia melewati (skip) bila server tidak menyala,
+  agar mesin tanpa mock tetap hijau, dan pesan skip-nya menyebut apa yang
+  kurang. Divalidasi dua arah: tanpa bucket ia **gagal** (jadi ia sungguh
+  memakai S3, bukan jatuh ke disk lokal), dan tanpa server ia **skip**.
+
+Test: 446 test / 2832 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
 berjalan di CI. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build
 produksi bersih.
 

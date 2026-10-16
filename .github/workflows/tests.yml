@@ -46,7 +46,18 @@ jobs:
           cp .env.example .env
           php artisan key:generate --force
           touch database/database.sqlite
-          php artisan migrate --force --no-interaction
+      - name: Start an S3-compatible server for the object storage tests
+        run: |
+          pip install "moto[server]"
+          nohup moto_server -p 5000 -H 127.0.0.1 > /tmp/moto.log 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:5000 > /dev/null; then
+              echo "moto siap"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "moto tidak kunjung siap"; cat /tmp/moto.log; exit 1
 
       - name: Install locked Node dependencies
         run: npm ci

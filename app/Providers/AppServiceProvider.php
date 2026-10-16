@@ -4,7 +4,9 @@ namespace App\Providers;
 
 use App\Contracts\StorageCapacity;
 use App\Models\User;
+use App\Services\ContentDisk;
 use App\Services\LocalStorageCapacity;
+use App\Services\ObjectStorageCapacity;
 use Carbon\CarbonImmutable;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -26,7 +28,11 @@ class AppServiceProvider extends ServiceProvider
         // The content store answers "how much room is left" differently on a
         // local disk than on object storage. Binding the contract keeps that
         // swap a one-line change instead of a hunt through its callers.
-        $this->app->bind(StorageCapacity::class, LocalStorageCapacity::class);
+        $this->app->bind(StorageCapacity::class, function (): StorageCapacity {
+            return ContentDisk::isLocal()
+                ? new LocalStorageCapacity
+                : new ObjectStorageCapacity;
+        });
     }
 
     /**

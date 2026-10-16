@@ -68,6 +68,24 @@ return [
             'report' => false,
         ],
 
+        /*
+         * An S3-compatible store used only by the tests that prove the content
+         * layer works without a local filesystem. It reads the same keys as the
+         * `s3` disk so pointing it at a local mock is a matter of env, and it
+         * is not the default so nothing reaches it by accident.
+         */
+        'luncur-object-test' => [
+            'driver' => 's3',
+            'key' => env('S3_OBJECT_TEST_KEY', 'test'),
+            'secret' => env('S3_OBJECT_TEST_SECRET', 'test'),
+            'region' => env('S3_OBJECT_TEST_REGION', 'us-east-1'),
+            'bucket' => env('S3_OBJECT_TEST_BUCKET', 'luncur-object-test'),
+            'endpoint' => env('S3_OBJECT_TEST_ENDPOINT', 'http://127.0.0.1:5000'),
+            'use_path_style_endpoint' => true,
+            'throw' => false,
+            'report' => false,
+        ],
+
     ],
 
     /*
