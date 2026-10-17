@@ -10,22 +10,15 @@ use App\Models\User;
 use App\Notifications\AccountNotifier;
 use App\Support\DeploymentRules;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\File;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Turns a prepared staging directory into an immutable revision.
+ * Turns a local workspace into an immutable revision.
  *
- * Every path that produces a revision funnels through here — upload, editor,
- * asset, restore, backup import — so this is the one place that can guarantee
- * the invariants that must hold for all of them: the version check, the account
- * storage ceiling, the atomic directory move, and the activity record.
- *
- * The move is the dangerous part. Staging is moved onto the final directory,
- * and the failure handler removes the final directory — so the handler must
- * only ever remove a directory this invocation created. A retry that arrives
- * after the winner has committed must return the winner's revision, not delete
- * its files.
+ * The manifest and all validation happen locally, where ZIP and file operations
+ * are seekable. Publishing then delegates to ContentStore: local disks use an
+ * atomic directory move, while object disks upload streams under a deployment
+ * prefix and remove that prefix if the database transaction fails.
  */
 class DeploymentCommitter
 {
@@ -116,8 +109,8 @@ class DeploymentCommitter
         ?string $note,
         ?Deployment $reserved = null,
     ): Deployment {
-        $finalDirectory = null;
-        $moved = false;
+        $finalPrefix = null;
+        $published = false;
         $deployment = null;
 
         try {
@@ -132,8 +125,8 @@ class DeploymentCommitter
                 $expectedVersion,
                 $note,
                 $reserved,
-                &$finalDirectory,
-                &$moved,
+                &$finalPrefix,
+                &$published,
             ): Deployment {
                 $current = Project::whereKey($project->id)->lockForUpdate()->first();
                 if (! $current instanceof Project) {
@@ -196,24 +189,22 @@ class DeploymentCommitter
                     'note' => $note,
                 ]);
 
-                $finalDirectory = $this->directory($project, $deployment);
-                File::ensureDirectoryExists(dirname($finalDirectory));
+                $finalPrefix = $this->prefix($project, $deployment);
+                $store = app(ContentStore::class);
 
-                // Never move onto a directory that already holds this
-                // revision's files: `moveDirectory` would fail, and the failure
-                // path below would then remove content this invocation did not
-                // create.
-                if (File::isDirectory($finalDirectory) && File::allFiles($finalDirectory) !== []) {
+                /*
+                 * A reserved deployment can be retried after a process died
+                 * between publishing and committing its rows. Never overwrite
+                 * an existing prefix: the idempotent ready check above owns it.
+                 */
+                if ($store->hasFiles($finalPrefix)) {
                     throw ValidationException::withMessages([
                         'upload' => 'Revisi ini sudah memiliki berkas. Muat ulang halaman sebelum mencoba lagi.',
                     ]);
                 }
 
-                if (! File::moveDirectory($staging, $finalDirectory)) {
-                    throw ValidationException::withMessages(['upload' => 'Deployment tidak dapat dipublikasikan.']);
-                }
-
-                $moved = true;
+                $store->publishWorkspace($staging, $finalPrefix);
+                $published = true;
 
                 $deployment->files()->createMany($manifest);
                 $deployment->forceFill([
@@ -261,10 +252,10 @@ class DeploymentCommitter
                 return $deployment->load('files');
             });
         } catch (\Throwable $exception) {
-            // Only remove what this invocation put there. Deleting on any
-            // failure is what turned a rejected retry into data loss.
-            if ($moved && $finalDirectory !== null) {
-                File::deleteDirectory($finalDirectory);
+            // Remove only the prefix this invocation published. A retry that
+            // returned an already-ready reservation never sets this flag.
+            if ($published && $finalPrefix !== null) {
+                app(ContentStore::class)->deletePrefix($finalPrefix);
             }
 
             throw $exception;
@@ -287,18 +278,43 @@ class DeploymentCommitter
         return $deployment;
     }
 
+    /**
+     * Local compatibility path used by diagnostics and local-only tooling.
+     */
     public function directory(Project $project, Deployment $deployment): string
     {
+        if (! ContentDisk::isLocal()) {
+            throw new \RuntimeException('Deployment object storage tidak memiliki path lokal.');
+        }
+
         return $this->directoryFor($project->id, $deployment->id);
     }
 
     /**
-     * The same layout by identifier, for callers that hold ids rather than
-     * models. Both forms resolve through one place, so the layout of the store
-     * has exactly one definition.
+     * Stable object-key prefix for one immutable deployment.
+     */
+    public function prefix(Project $project, Deployment $deployment): string
+    {
+        return $this->prefixFor($project->id, $deployment->id);
+    }
+
+    /**
+     * Stable object-key prefix by identifier.
+     */
+    public function prefixFor(int|string $projectId, int|string $deploymentId): string
+    {
+        return app(ContentStore::class)->deploymentPrefix($projectId, $deploymentId);
+    }
+
+    /**
+     * Local compatibility path by identifier.
      */
     public function directoryFor(int|string $projectId, int|string $deploymentId): string
     {
+        if (! ContentDisk::isLocal()) {
+            throw new \RuntimeException('Deployment object storage tidak memiliki path lokal.');
+        }
+
         return StorageAreas::path(StorageAreas::SITES)."/{$projectId}/{$deploymentId}";
     }
 }

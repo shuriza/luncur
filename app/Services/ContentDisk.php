@@ -2,40 +2,80 @@
 
 namespace App\Services;
 
-use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\Storage;
 
 /**
- * The one disk that holds tenant content.
+ * The one configured disk that holds durable tenant content.
  *
- * Revisions, staging areas, exports, backups, and parked uploads all live under
- * a single disk, so the layout has one definition and moving to object storage
- * is a configuration change rather than a rewrite. Today every service still
- * spells `storage_path('app/private/…')` and then walks it with directory
- * primitives; those call sites are the ones this class exists to retire, and the
- * guard in `ContentStoreUsageTest` is what stops new ones appearing.
- *
- * The disk is resolved late rather than at boot: tests reconfigure disks
- * between assertions, and a disk captured in a constructor would keep pointing
- * at whichever root existed when the container built it.
+ * ZIP extraction and archive creation still use a local workspace, but the
+ * immutable snapshots and queued-upload objects go through this disk. Resolving
+ * it late matters because tests and maintenance commands may change the disk
+ * configuration after the application container has booted.
  */
 final class ContentDisk
 {
+    private static ?FilesystemAdapter $localDisk = null;
+
+    private static ?string $localDiskRoot = null;
+
+    private static ?FilesystemAdapter $localSourceDisk = null;
+
     /**
-     * The disk named by configuration.
+     * The resolved content disk.
      */
-    public static function disk(): Filesystem
+    public static function disk(): FilesystemAdapter
     {
-        return Storage::disk((string) config('luncur.content_disk', 'local'));
+        $name = self::name();
+        $config = config('filesystems.disks.'.$name, []);
+
+        if ($name === 'local' && is_array($config) && ($config['driver'] ?? null) === 'local') {
+            $configuredDisk = Storage::disk($name);
+            $configuredRoot = self::normalizeRoot($configuredDisk->path(''));
+            $configRoot = self::normalizeRoot((string) ($config['root'] ?? ''));
+
+            // Storage::fake() and Storage::set() replace the manager's disk
+            // without changing its config. Preserve that explicit override.
+            if ($configRoot !== '' && $configuredRoot !== $configRoot) {
+                return $configuredDisk;
+            }
+            $root = storage_path('app/private');
+            $defaultRoot = self::normalizeRoot(base_path('storage/app/private'));
+
+            if ($configRoot !== ''
+                && $configRoot !== self::normalizeRoot($root)
+                && $configRoot !== $defaultRoot) {
+                return $configuredDisk;
+            }
+
+            if (self::$localDisk === null
+                || self::$localDiskRoot !== $root
+                || self::$localSourceDisk !== $configuredDisk) {
+                $config['root'] = $root;
+                $disk = Storage::build($config);
+
+                if (! $disk instanceof FilesystemAdapter) {
+                    throw new \RuntimeException('The configured local content disk did not resolve to a filesystem adapter.');
+                }
+
+                self::$localDisk = $disk;
+                self::$localDiskRoot = $root;
+                self::$localSourceDisk = $configuredDisk;
+            }
+
+            return self::$localDisk;
+        }
+
+        return Storage::disk($name);
+    }
+
+    private static function normalizeRoot(string $path): string
+    {
+        return strtolower(rtrim(str_replace('\\', '/', $path), '/'));
     }
 
     /**
      * Whether the configured disk is backed by a local filesystem.
-     *
-     * A few operations genuinely need one: ZIP archives can only be built from
-     * seekable paths, so exports still spool through a temporary directory.
-     * Callers ask this instead of assuming, because the answer changes with
-     * configuration and not with the code that runs.
      */
     public static function isLocal(): bool
     {
@@ -51,32 +91,22 @@ final class ContentDisk
     }
 
     /**
-     * Whether content may be held anywhere but the local disk.
+     * Whether the configured Flysystem disk supports the content-store API.
      *
-     * This is false today, and the reason is the whole of the remaining Batch 20
-     * work: the writer and the sweeper still walk the store with directory
-     * primitives — `isDirectory`, `moveDirectory`, `allFiles`, `filemtime` —
-     * which on an object store do not fail, they return false, empty, and
-     * false. `StorageAreas::path()` already knows how to answer with a key
-     * prefix instead of a path, so pointing this at a bucket would not raise
-     * anything: those bare prefixes would be handed to filesystem calls and
-     * resolved against the working directory, writing tenant content somewhere
-     * nobody is looking.
-     *
-     * So the swap is refused loudly instead. An installation that sets an
-     * object disk today is told it is not supported yet — rather than being
-     * allowed to half-work, which is how data is lost quietly.
+     * The port uses ordinary Flysystem operations — streams, listing,
+     * metadata, and prefix deletion — rather than local directory semantics.
+     * That works for local and S3-compatible disks (and for other compatible
+     * adapters) without making a bucket look like an operating-system path.
      */
     public static function supportsNonLocal(): bool
     {
-        return false;
+        $driver = config('filesystems.disks.'.self::name().'.driver');
+
+        return is_string($driver) && $driver !== '' && $driver !== 'local';
     }
 
     /**
-     * Whether the configured disk is one this release can actually use.
-     *
-     * Callers that would otherwise proceed on a false assumption — the doctor,
-     * the readiness probe — ask this rather than trusting configuration.
+     * Whether the configured disk is one this release can use.
      */
     public static function isUsable(): bool
     {

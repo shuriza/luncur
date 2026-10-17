@@ -6,7 +6,6 @@ use App\Contracts\StorageCapacity;
 use App\Models\Deployment;
 use App\Models\Project;
 use Illuminate\Support\Facades\File;
-use Illuminate\Support\Facades\Storage;
 
 /**
  * Operational maintenance for the private site store.
@@ -20,11 +19,15 @@ class StorageMaintenanceService
     public function __construct(
         private StorageCapacity $capacity,
         private DeploymentCommitter $committer,
+        private ContentStore $content,
     ) {}
 
+    /**
+     * Site root for local compatibility and operator diagnostics.
+     */
     public function sitesRoot(): string
     {
-        return StorageAreas::path(StorageAreas::SITES);
+        return storage_path('app/private/'.StorageAreas::SITES);
     }
 
     /**
@@ -58,91 +61,125 @@ class StorageMaintenanceService
         // the owner map is built without the soft-delete scope.
         $owners = Project::withTrashed()->pluck('user_id', 'id')->all();
 
-        // `lazy()` chunks and eager-loads, where `cursor()` streams rows one by
-        // one and therefore ignores `with('files')` — which turned the file
-        // check below into one query per deployment.
         foreach (Deployment::query()->with('files')->lazy() as $deployment) {
             $projectId = (string) $deployment->project_id;
 
-            if (! array_key_exists($projectId, $owners)) {
+            if (! array_key_exists($projectId, $owners)
+                || ($ownerId !== null && (int) $owners[$projectId] !== $ownerId)) {
                 continue;
             }
 
-            if ($ownerId !== null && (int) $owners[$projectId] !== $ownerId) {
-                continue;
-            }
+            $prefix = $this->committer->prefixFor($projectId, $deployment->id);
+            $reference = ContentDisk::isLocal()
+                ? $this->committer->directoryFor($projectId, $deployment->id)
+                : $prefix;
+            $referenced[$this->key($reference)] = true;
 
-            // One source for the layout: the same helper that writes these
-            // directories, so maintenance cannot drift from the writer.
-            $directory = $this->committer->directoryFor($projectId, $deployment->id);
-            $referenced[$this->key($directory)] = true;
-
-            /*
-             * Only a ready revision owns a directory: the commit that gives a
-             * revision its files is the same one that creates the directory.
-             * A failed or still-processing revision has never had one, so
-             * counting those as loss reported every rejected upload as data
-             * loss and made the verdict useless.
-             */
             if (! $deployment->isReady()) {
                 continue;
             }
 
-            if (! File::isDirectory($directory)) {
-                $missing[] = $directory;
+            if (ContentDisk::isLocal()) {
+                if (! File::isDirectory($reference)) {
+                    $missing[] = $reference;
+
+                    continue;
+                }
+
+                foreach ($deployment->files as $file) {
+                    $absolute = $reference.DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $file->path);
+                    if (! File::isFile($absolute)) {
+                        $incomplete[] = $reference;
+                        break;
+                    }
+                }
+
+                continue;
+            }
+
+            if (! $this->content->hasFiles($prefix)) {
+                $missing[] = $prefix;
 
                 continue;
             }
 
             foreach ($deployment->files as $file) {
-                if (! File::isFile($directory.DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $file->path))) {
-                    $incomplete[] = $directory;
+                if (! $this->content->exists($this->content->fileKey($prefix, $file->path))) {
+                    $incomplete[] = $prefix;
                     break;
                 }
             }
         }
 
-        // A fresh installation has no site directory yet, and a missing root is
-        // "nothing to reconcile", not an error to raise at the operator.
-        foreach (File::isDirectory($this->sitesRoot()) ? File::directories($this->sitesRoot()) : [] as $projectDirectory) {
-            $projectId = basename($projectDirectory);
+        if (ContentDisk::isLocal()) {
+            $sitesRoot = $this->sitesRoot();
+            $projectDirectories = File::isDirectory($sitesRoot) ? File::directories($sitesRoot) : [];
 
-            // A directory that cannot be attributed to the caller is left out
-            // entirely: reporting it would authorise deleting another tenant's
-            // leftover.
-            if ($ownerId !== null && (! array_key_exists($projectId, $owners) || (int) $owners[$projectId] !== $ownerId)) {
-                continue;
+            foreach ($projectDirectories as $projectDirectory) {
+                $projectId = basename($projectDirectory);
+                if ($ownerId !== null
+                    && (! array_key_exists($projectId, $owners) || (int) $owners[$projectId] !== $ownerId)) {
+                    continue;
+                }
+
+                $subdirectories = File::directories($projectDirectory);
+                $unreferenced = array_values(array_filter(
+                    $subdirectories,
+                    fn (string $directory): bool => ! isset($referenced[$this->key($directory)]),
+                ));
+
+                if (! array_key_exists($projectId, $owners) && $unreferenced === $subdirectories) {
+                    $orphanProjects[] = $projectDirectory;
+
+                    continue;
+                }
+
+                foreach ($unreferenced as $directory) {
+                    $orphans[] = $directory;
+                }
+            }
+        } else {
+            $byProject = [];
+            foreach ($this->content->files(StorageAreas::prefix(StorageAreas::SITES)) as $key) {
+                $segments = explode('/', trim($key, '/'));
+                if (count($segments) < 4 || $segments[0] !== StorageAreas::SITES) {
+                    continue;
+                }
+
+                $projectId = $segments[1];
+                $prefix = StorageAreas::SITES.'/'.$projectId.'/'.$segments[2];
+                $byProject[$projectId][$prefix] = true;
             }
 
-            $subdirectories = File::directories($projectDirectory);
-            $unreferenced = array_values(array_filter(
-                $subdirectories,
-                fn (string $directory): bool => ! isset($referenced[$this->key($directory)]),
-            ));
+            foreach ($byProject as $projectId => $prefixes) {
+                if ($ownerId !== null
+                    && (! array_key_exists($projectId, $owners) || (int) $owners[$projectId] !== $ownerId)) {
+                    continue;
+                }
 
-            // A project-level directory is only condemned when its row is gone
-            // *and* nothing inside it is a referenced deployment: an
-            // unreferenced subdirectory alone does not convict the parent.
-            if (! array_key_exists($projectId, $owners) && $unreferenced === $subdirectories) {
-                $orphanProjects[] = $projectDirectory;
-
-                continue;
-            }
-
-            foreach ($unreferenced as $directory) {
-                $orphans[] = $directory;
+                foreach (array_keys($prefixes) as $prefix) {
+                    if (! isset($referenced[$this->key($prefix)])) {
+                        $orphans[] = $prefix;
+                    }
+                }
             }
         }
 
         return [
-            'orphan_directories' => $orphans,
-            'orphan_project_directories' => $orphanProjects,
-            'missing_directories' => $missing,
-            'incomplete_directories' => $incomplete,
-            'stale_staging' => $ownerId === null ? $this->staleDirectories(StorageAreas::path(StorageAreas::STAGING), 3600) : [],
-            'stale_exports' => $ownerId === null ? $this->staleFiles(StorageAreas::path(StorageAreas::EXPORTS), 3600) : [],
+            'orphan_directories' => array_values(array_unique($orphans)),
+            'orphan_project_directories' => array_values(array_unique($orphanProjects)),
+            'missing_directories' => array_values(array_unique($missing)),
+            'incomplete_directories' => array_values(array_unique($incomplete)),
+            'stale_staging' => $ownerId === null
+                ? $this->staleDirectories(StorageAreas::workspacePath(StorageAreas::STAGING), 3600)
+                : [],
+            'stale_exports' => $ownerId === null
+                ? $this->staleFiles(StorageAreas::workspacePath(StorageAreas::EXPORTS), 3600)
+                : [],
             'stale_backups' => $ownerId === null ? $this->staleFiles($this->backupsRoot(), 3600) : [],
-            'stale_incoming' => $ownerId === null ? $this->staleFiles($this->incomingRoot(), self::INCOMING_MINIMUM_AGE) : [],
+            'stale_incoming' => $ownerId === null
+                ? $this->staleIncoming(self::INCOMING_MINIMUM_AGE)
+                : [],
         ];
     }
 
@@ -155,7 +192,7 @@ class StorageMaintenanceService
      */
     private function backupsRoot(): string
     {
-        return StorageAreas::path(StorageAreas::BACKUPS);
+        return StorageAreas::workspacePath(StorageAreas::BACKUPS);
     }
 
     /**
@@ -168,7 +205,7 @@ class StorageMaintenanceService
      */
     private function incomingRoot(): string
     {
-        return StorageAreas::path('deployments/'.StorageAreas::INCOMING);
+        return storage_path('app/private/deployments/'.StorageAreas::INCOMING);
     }
 
     /**
@@ -206,14 +243,23 @@ class StorageMaintenanceService
         $removed = 0;
         $kept = 0;
 
-        $directories = [
-            ...$report['orphan_directories'],
-            ...$report['orphan_project_directories'],
-            ...$report['stale_staging'],
-        ];
-
-        foreach ($directories as $directory) {
+        foreach ([...$report['orphan_directories'], ...$report['orphan_project_directories']] as $directory) {
             if (! $this->olderThan($directory, $minimumAgeSeconds)) {
+                $kept++;
+
+                continue;
+            }
+
+            if (ContentDisk::isLocal()) {
+                File::deleteDirectory($directory);
+            } else {
+                $this->content->deletePrefix($directory);
+            }
+            $removed++;
+        }
+
+        foreach ($report['stale_staging'] as $directory) {
+            if (! $this->olderThanLocal($directory, $minimumAgeSeconds)) {
                 $kept++;
 
                 continue;
@@ -224,7 +270,7 @@ class StorageMaintenanceService
         }
 
         foreach ([...$report['stale_exports'], ...$report['stale_backups']] as $file) {
-            if (! $this->olderThan($file, $minimumAgeSeconds)) {
+            if (! $this->olderThanLocal($file, $minimumAgeSeconds)) {
                 $kept++;
 
                 continue;
@@ -246,7 +292,11 @@ class StorageMaintenanceService
                 continue;
             }
 
-            File::delete($file);
+            if (ContentDisk::isLocal()) {
+                File::delete($file);
+            } else {
+                $this->content->deleteKey($file);
+            }
             $removed++;
         }
 
@@ -360,7 +410,7 @@ class StorageMaintenanceService
 
         return array_values(array_filter(
             File::directories($root),
-            fn (string $directory): bool => $this->olderThan($directory, $minimumAgeSeconds),
+            fn (string $directory): bool => $this->olderThanLocal($directory, $minimumAgeSeconds),
         ));
     }
 
@@ -375,7 +425,7 @@ class StorageMaintenanceService
 
         $stale = [];
         foreach (File::files($root) as $file) {
-            if ($this->olderThan($file->getPathname(), $minimumAgeSeconds)) {
+            if ($this->olderThanLocal($file->getPathname(), $minimumAgeSeconds)) {
                 $stale[] = $file->getPathname();
             }
         }
@@ -385,9 +435,52 @@ class StorageMaintenanceService
 
     private function olderThan(string $path, int $minimumAgeSeconds): bool
     {
+        if (! ContentDisk::isLocal()) {
+            return $this->olderThanKey($this->content, $path, $minimumAgeSeconds);
+        }
+
         $modified = @filemtime($path);
 
         return is_int($modified) && (time() - $modified) >= $minimumAgeSeconds;
+    }
+
+    /**
+     * Local age check for a filesystem path.
+     */
+    private function olderThanLocal(string $path, int $minimumAgeSeconds): bool
+    {
+        $modified = @filemtime($path);
+
+        return is_int($modified) && (time() - $modified) >= $minimumAgeSeconds;
+    }
+
+    /**
+     * Age check for a durable object key.
+     */
+    private function olderThanKey(ContentStore $store, string $key, int $minimumAgeSeconds): bool
+    {
+        $modified = $store->lastModified($key) ?? $store->lastModifiedPrefix($key);
+
+        return $modified !== null && (time() - $modified) >= $minimumAgeSeconds;
+    }
+
+    /**
+     * Stale parked upload keys on the configured content disk.
+     *
+     * @return list<string>
+     */
+    private function staleIncoming(int $minimumAgeSeconds): array
+    {
+        if (ContentDisk::isLocal()) {
+            return $this->staleFiles($this->incomingRoot(), $minimumAgeSeconds);
+        }
+
+        $prefix = $this->content->incomingPrefix();
+
+        return array_values(array_filter(
+            $this->content->files($prefix),
+            fn (string $key): bool => $this->olderThanKey($this->content, $key, $minimumAgeSeconds),
+        ));
     }
 
     /**

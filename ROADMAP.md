@@ -5,9 +5,9 @@ production dilakukan terpisah setelah batch yang relevan disetujui.
 
 ## Status saat ini
 
-Seluruh pekerjaan sudah ter-push ke `origin/main` dan CI hijau: 421 test PHPUnit
-dan 7 tes browser Playwright berjalan di setiap push. Kontrak yang sudah
-tersedia:
+Suite verifikasi lokal saat ini mencakup 450 test PHPUnit dan 7 tes browser
+Playwright. Push dan deployment production tetap dilakukan terpisah setelah
+review eksplisit. Kontrak yang sudah tersedia:
 
 - Ruang kerja dan rilis publik immutable.
 - Editor, batch file mutation, diff, compare, restore, backup/import.
@@ -590,32 +590,40 @@ polling.
 
 ## Batch 20 — Dukungan object storage (S3)
 
-**Status:** fondasi selesai; porting pemanggil belum. Prasyarat skala horizontal.
+**Status:** selesai. Snapshot immutable dan unggahan antrean sudah dipindahkan
+ke `ContentStore`, sehingga disk non-lokal dapat dipakai tanpa mengubah
+workflow aplikasi.
 
 ### Tujuan
 
 Melepas ketergantungan pada disk lokal sehingga banyak instance dapat berbagi
-artefak dan disk lokal tidak menjadi titik penuh.
+artefak, sementara operasi yang membutuhkan file seekable tetap memakai
+workspace lokal.
 
 ### Pekerjaan
 
-- Abstraksi disk penyimpanan pada service yang saat ini memanggil
-  `Storage::disk('local')` secara langsung.
-- Migrasi/kompatibilitas path untuk instalasi yang sudah berjalan.
-- Sesuaikan health check, backup/restore, dan `luncur:doctor` untuk disk
-  non-lokal.
+- Abstraksikan key, prefix, stream, listing, publikasi, materialisasi, dan
+  penghapusan melalui `ContentStore`.
+- Pindahkan deploy, edit, asset, restore, serving, editor, diff, readiness,
+  backup/import, queue, reaper, inspect, dan prune ke kontrak tersebut.
+- Pertahankan ZIP extraction, mutasi, ekspor, dan archive backup pada
+  `LocalWorkspace`.
+- Sesuaikan health check, backup/restore, dan maintenance agar bucket tidak
+  diperlakukan sebagai direktori.
 
 ### Acceptance criteria
 
-- Deploy, preview, dan penyajian konten bekerja di atas disk non-lokal.
-- Backup/restore tetap menghasilkan project yang dapat disajikan.
-- Doctor melaporkan status disk yang benar.
+- Deploy, preview, edit, restore, dan penyajian text/binary bekerja di disk
+  non-lokal.
+- Backup/import menghasilkan project yang dapat disajikan kembali.
+- Queue parking, retry, reaper, inspect, dan prune tidak membutuhkan path
+  object store di filesystem lokal.
+- Doctor melaporkan disk non-lokal sebagai usable tanpa mengarang free space.
 
 ### Bukan scope
 
 - CDN di depan object storage.
-
----
+- Backup bucket ke provider lain atau migrasi data antar-provider.
 
 ## Batch 21 — Uji browser otomatis
 
@@ -772,110 +780,43 @@ dengan 23 kapan saja. Alasan: 16/17/22 murah dan langsung menaikkan kualitas;
 
 ## Status terkini
 
-Batch 1–19, 21–23 selesai. Batch 20 (object storage) **mulai dikerjakan dari
-fondasinya**; porting pemanggilnya belum selesai.
+Batch 1–23 selesai. **Batch 20 (object storage) selesai**: durabel content
+tidak lagi bergantung pada path filesystem lokal dan dapat dipindahkan ke disk
+S3-compatible melalui `LUNCUR_CONTENT_DISK`.
 
-### Dua alasan penundaan yang sudah tidak berlaku
+### Kontrak Batch 20
 
-Batch ini pernah ditunda dengan sengaja karena tidak ada target uji dan
-dependency-nya belum terpasang. Keduanya kini teratasi:
+- `ContentStore` menjadi satu-satunya API untuk prefix, key, listing, stream
+  read/write, publikasi snapshot, materialisasi ke workspace, dan penghapusan.
+- `sites/{projectId}/{deploymentId}` menyimpan snapshot immutable; unggahan
+  antrean berada di `deployments/incoming/`.
+- ZIP extraction, mutasi, ekspor, dan backup memakai `LocalWorkspace` yang
+  seekable. Area ini bukan salinan durable.
+- Publikasi object storage mengunggah stream satu per satu dan membersihkan
+  prefix parsial bila transaksi gagal. Disk lokal tetap memakai perpindahan
+  direktori.
+- Editor, diff, readiness, serving, restore, export, backup/import, queue job,
+  reaper, inspect, dan prune membaca key melalui `ContentStore`.
+- Kapasitas object storage melaporkan ruang bebas sebagai tidak diketahui dan
+  menguji write permission dengan probe kecil.
 
-- **Target uji ada tanpa Docker.** `moto_server` (Python) menjalankan server
-  S3-compatible sebagai proses biasa. Dua kandidat lain gugur setelah diuji,
-  dan alasannya dicatat agar tidak dicoba ulang: `s3rver` (npm) menolak
-  `CopySource` ter-encode — format yang dipakai AWS SDK — sehingga `copy` dan
-  `move` Flysystem gagal, padahal keduanya inti dari publish dan restore;
-  MinIO AIStor menolak setiap operasi dengan `AccessDenied: No license is
-installed`, karena rilis yang masih bisa diunduh memakai lisensi berbayar.
-- **Dependency terpasang:** `league/flysystem-aws-s3-v3` ^3.35 dan
-  `aws/aws-sdk-php` ^3.401 — persis versi yang disyaratkan `composer.lock`.
+### Konfigurasi dan operasi
 
-Catatan: angka "105 pemakaian di 13 service" yang pernah tertulis di sini tidak
-sesuai keadaan kode saat ini. Pengukuran ulang menemukan **10 berkas dengan 47
-pemakaian primitif filesystem**, dan `ContentStoreUsageTest` kini menjaga
-angkanya.
+`LUNCUR_CONTENT_DISK` harus menunjuk disk yang tersedia di
+`config/filesystems.php`. Semua instance yang melayani project yang sama harus
+berbagi bucket/prefix dan kredensial; workspace lokal tetap harus writable pada
+setiap instance. `StorageMaintenanceService` tidak lagi memperlakukan bucket
+sebagai direktori, dan pembersihan area scratch tetap lokal.
 
-**Persiapan yang sudah dilakukan (tanpa Docker dan tanpa dependency baru).**
-Pertanyaan "berapa ruang tersisa" kini lewat kontrak
-`App\Contracts\StorageCapacity`, dengan implementasi lokal
-`LocalStorageCapacity`. Dua pemanggilnya — penjaga sebelum ekstraksi cadangan dan
-panel operator — tidak lagi menyentuh filesystem; nol jawaban berarti "tidak
-diketahui", bukan "penuh", sehingga object storage nanti tinggal mengembalikan
-`null` atau ambang yang dikonfigurasi. Ini langkah pertama menyatukan lapisan
-penyimpanan, yang merupakan prasyarat sebelum driver apa pun bisa ditukar.
-Belum dialihkan: `StorageMaintenanceService::sitesRoot()` dan pemakaian
-`storage_path()` di beberapa service, karena keduanya ikut menentukan tata letak
-arah dan butuh keputusan tersendiri.
+### Verifikasi
 
-**Tata letak kini punya satu sumber.** Rumus `sites/{projectId}/{deploymentId}`
-sebelumnya ditulis di dua tempat: `DeploymentCommitter` (penulis) dan
-`StorageMaintenanceService` (pemelihara). Kalau keduanya menyimpang, pemeliharaan
-akan menyapu direktori yang dikiranya yatim padahal penulis masih menyajikan
-darinya. Keduanya kini lewat `DeploymentCommitter::directoryFor()`.
-
-Keempat area kerja — `sites`, `staging`, `exports`, `backups` — sebelumnya
-ditulis sebagai literal di enam service, sehingga penulis, penyapu, dan laporan
-kuota masing-masing punya salinan tata letaknya sendiri. Semuanya kini lewat
-`App\Services\StorageAreas`, dan ada tes yang gagal bila sebuah nama berubah.
-Object storage nanti tinggal mengubahnya menjadi prefiks kunci di satu tempat
-itu, tanpa menyentuh pemanggilnya.
-
-**Ambang ruang disk kini satu.** Doctor sebelumnya membandingkan ruang bebas
-dengan `2 × kuota per akun` (20 GB), sementara `/healthz` memakai ambang
-penyimpanan tersendiri (1 GB). Disk yang sama bisa dilapor "aman" oleh satu dan
-"menipis" oleh yang lain. Ambangnya kini ikut di kontrak
-(`StorageCapacity::lowWaterMarkBytes()`), sehingga doctor dan probe kesehatan
-membaca angka yang sama.
-
-**Pertanyaan "bisakah ditulis" juga lewat kontrak.** `HealthCheckService`
-sebelumnya memeriksa `is_dir()` dan `is_writable()` sendiri, padahal object
-storage tidak punya direktori untuk di-stat: jawabannya ditentukan kredensial dan
-izin, bukan filesystem. Kini `StorageCapacity::isWritable()` yang
-menjawabnya, sehingga probe kesehatan bertanya tanpa menentukan caranya.
-
-Yang tersisa dan sengaja belum dialihkan: `ProcessDeploymentJob` memakai
-`Storage::disk('local')->path()` untuk membaca unggahan yang diparkir. Operasi
-`put`/`exists`/`delete`-nya punya padanan di object storage, tetapi membaca lewat
-path absolut menentukan cara ekstraksi ZIP bekerja, jadi itu butuh keputusan
-tersendiri, bukan sekadar pengalihan nama.
-
-### Fondasi object storage yang kini ada
-
-Empat hal ditambahkan. Tidak ada yang mengubah perilaku instalasi yang memakai
-disk lokal, dan satu di antaranya justru mencegah konfigurasi yang belum siap:
-
-- **`App\Services\ContentDisk`** — satu sumber untuk "disk mana yang menyimpan
-  konten", dibaca dari `LUNCUR_CONTENT_DISK`.
-- **`StorageAreas::path()` menolak disk non-lokal.** Awalnya ia mengembalikan
-  prefiks kunci, tetapi pemanggilnya belum diporting: prefiks telanjang itu
-  akan dioper ke `File::isDirectory()`, `moveDirectory()`, dan
-  `DIRECTORY_SEPARATOR`, lalu diselesaikan terhadap direktori kerja — konten
-  tenant ditulis ke tempat yang tidak ada yang memeriksanya, tanpa satu pun
-  error. Setengah-status itu lebih berbahaya daripada tidak ada fitur, jadi ia
-  kini melempar dengan pesan yang menyuruh memakai disk lokal, dan
-  `ContentDisk::supportsNonLocal()` adalah satu baris yang dibalik saat
-  pemanggilnya selesai diporting.
-- **`App\Services\ObjectStorageCapacity`** — implementasi `StorageCapacity`
-  kedua. `freeBytes()` mengembalikan `null` (bucket tak bisa diukur; `null`
-  berarti "tidak tahu", bukan "penuh"), dan `isWritable()` dijawab dengan
-  menulis lalu menghapus satu kunci kecil, karena hanya itu cara jujur
-  mengetahui kredensial dan izin. Probe tidak pernah melempar: `/readyz` yang
-  melempar akan dibaca sebagai pemadaman.
-- **`tests/Unit/ContentStoreUsageTest`** — penjaga yang menolak primitif
-  filesystem baru di `app/`, dengan allowlist berisi 10 berkas dan jumlah
-  pemakaian terukur per berkas. Jumlah yang naik menggagalkan penjaga; yang
-  turun tidak, sehingga porting bisa menghapus entri sambil berjalan. Divalidasi
-  dengan negative control: menambah dua pemakaian pada berkas bersih
-  menggagalkannya.
-- **`tests/Feature/ObjectStorageFoundationTest`** — 7 tes yang berjalan
-  melawan server S3 sungguhan. Ia melewati (skip) bila server tidak menyala,
-  agar mesin tanpa mock tetap hijau, dan pesan skip-nya menyebut apa yang
-  kurang. Divalidasi dua arah: tanpa bucket ia **gagal** (jadi ia sungguh
-  memakai S3, bukan jatuh ke disk lokal), dan tanpa server ia **skip**.
-
-Test: 446 test / 2831 asersi (PHPUnit) plus 7 tes browser (Playwright). Semuanya
-berjalan di CI. PHPStan 0 error. Pint, `vp check`, `tsc --noEmit`, dan build
-produksi bersih.
+- `ObjectStorageFoundationTest` memverifikasi driver S3-compatible, kapasitas,
+  probe write, dan kontrak legacy path.
+- `ObjectStorageWorkflowTest` memverifikasi deploy, serving text/binary, edit,
+  diff, asset, restore, backup/import, queue parking/retry, reaper, inspect,
+  dan prune terhadap server S3-compatible nyata.
+- Suite lokal tetap memakai disk `local`; `ContentStoreTest` memverifikasi
+  key-safety dan round-trip workspace.
 
 ## Dua N+1 pada panel operator
 

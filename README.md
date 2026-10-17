@@ -571,7 +571,7 @@ defaultnya mati.
 | `default_configuration`      | `{routing: static, not_found: null}` | Konfigurasi serving awal                                     |
 | `operator_emails`            | kosong                               | Allowlist akun operator                                      |
 | `require_email_verification` | `true` di produksi                   | Dapat dimatikan bila email belum dapat dikirim               |
-| `content_origin`             | kosong                               | Origin terpisah untuk konten publik                          |
+| `content_disk`               | `local`                              | Disk konten durable (`sites/`, `deployments/incoming/`)      |
 | `subscription_grace_days`    | `7`                                  | Jendela tenggang saat pembayaran langganan gagal             |
 | `billing_webhook_secret`     | kosong                               | Secret HMAC untuk `POST /api/billing/webhook`                |
 | `queue_deployments`          | `false`                              | Siapkan unggahan di worker                                   |
@@ -580,6 +580,7 @@ Variabel `.env` terkait:
 
 ```dotenv
 LUNCUR_CONTENT_URL=
+LUNCUR_CONTENT_DISK=local
 LUNCUR_CUSTOM_DOMAIN_TARGET=
 LUNCUR_TRUSTED_PROXIES=
 LUNCUR_ACCOUNT_STORAGE_BYTES=10737418240
@@ -600,16 +601,19 @@ string UI — pekerjaan yang sengaja belum dilakukan.
 
 ## Penyimpanan dan cadangan
 
-```
-storage/app/private/
-├── sites/{project}/{deployment}/   # isi revisi, satu direktori per revisi
-├── staging/{ulid}/                 # direktori kerja sementara
-├── exports/                        # arsip ZIP yang sedang dibuat
-├── backups/                        # arsip cadangan proyek yang sedang dibuat
-└── deployments/incoming/           # unggahan yang menunggu worker
-```
+Byte durable dan workspace sengaja dipisahkan:
 
-Database menyimpan metadata; filesystem menyimpan byte.
+| Area                           | `LUNCUR_CONTENT_DISK=local`                 | Disk S3-compatible                    |
+| ------------------------------ | ------------------------------------------- | ------------------------------------- |
+| `sites/{project}/{deployment}` | `storage/app/private/sites/`                | prefiks objek `sites/`                |
+| `deployments/incoming/`        | `storage/app/private/deployments/incoming/` | prefiks objek `deployments/incoming/` |
+| `staging/{ulid}/`              | `storage/app/private/staging/`              | tetap lokal                           |
+| `exports/`, `backups/`         | `storage/app/private/`                      | tetap lokal                           |
+
+Database menyimpan metadata. `ContentStore` membaca dan menulis snapshot serta
+unggahan antrean melalui Flysystem, termasuk stream untuk object storage. ZIP
+extraction, mutasi, dan pembuatan arsip memakai workspace lokal yang seekable;
+workspace itu bukan salinan durable dan tidak perlu direplikasi.
 
 **Pembersihan bersifat berjenjang, bukan satu sapuan platform.**
 
@@ -665,7 +669,7 @@ composer ci:check    # pemeriksaan frontend + tipe + test
 Terpisah:
 
 ```bash
-php artisan test                     # 419 test, 2771 asersi
+php artisan test                     # 450 test, 2882 asersi
 php vendor/bin/phpstan analyse       # 0 error
 php vendor/bin/pint --test           # format PHP
 npm run check                        # lint + format frontend
@@ -800,27 +804,28 @@ membuat revisi kedua bila pesannya dikirim ulang, jadi `systemctl restart` aman.
 
 ### Backup dan restore
 
-Dua hal yang perlu dicadangkan, dan keduanya harus konsisten satu sama lain:
+Backup aplikasi memiliki dua bagian durable:
 
 1. **Database** — metadata proyek, rilis, revisi, anggota, dan token.
-2. **`storage/app/private`** — byte konten, bila `LUNCUR_CONTENT_DISK=local`
-   (bawaan). `sites/` adalah satu-satunya salinan isi revisi; `backups/`,
-   `exports/`, `staging/`, dan `deployments/incoming/` adalah area sementara
-   dan tidak perlu dicadangkan. Bila disk konten adalah object storage, yang
-   perlu dicadangkan adalah bucket-nya, dan langkah `tar` di bawah tidak
-   berlaku.
+2. **Disk konten** — `sites/` dan `deployments/incoming/`. Pada instalasi lokal,
+   arsipkan `storage/app/private/sites` dan
+   `storage/app/private/deployments/incoming`; pada object storage, cadangkan
+   bucket/prefix yang sama melalui provider. `staging/`, `exports/`, dan
+   `backups/` adalah workspace sementara dan bukan sumber backup.
 
 ```bash
-# Contoh dump harian.
+# Contoh dump harian untuk instalasi lokal.
 php artisan down
 sqlite3 database/database.sqlite ".backup 'cadangan-$(date +%F).sqlite'"
-tar -C storage/app -czf "private-$(date +%F).tar.gz" private
+tar -C storage/app -czf "private-$(date +%F).tar.gz" private/sites private/deployments/incoming
 php artisan up
 ```
 
 **Drill restore** (lakukan pada environment terisolasi, bukan produksi):
 
-1. Pulihkan database dan `storage/app/private` ke salinan bersih.
+1. Pulihkan database. Pada disk lokal, pulihkan `storage/app/private/sites` dan
+   `storage/app/private/deployments/incoming`; pada object storage, sambungkan
+   bucket durable yang sama dan set `LUNCUR_CONTENT_DISK` ke disk tersebut.
 2. `php artisan migrate --force` bila skema lebih baru.
 3. `php artisan luncur:doctor` — harus melaporkan basis data dan penyimpanan
    sehat tanpa migrasi tertunda.

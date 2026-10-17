@@ -12,6 +12,8 @@ use App\Models\ProjectInvitation;
 use App\Models\ProjectMember;
 use App\Models\Release;
 use App\Services\AccountPlanService;
+use App\Services\ContentStore;
+use App\Services\DeploymentCommitter;
 use App\Services\ProjectService;
 use App\Services\ProjectTrafficService;
 use App\Services\SiteDeploymentService;
@@ -19,7 +21,6 @@ use App\Services\SiteReadinessService;
 use App\Support\ActivityActions;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Gate;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -82,13 +83,11 @@ class ProjectController extends Controller
         $content = null;
 
         if ($selectedFile?->editable && $working !== null) {
-            $absolute = $this->deployments->directory($project, $working)
-                .DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $selectedFile->path);
-
-            // Database and disk can drift apart — a snapshot file removed out
-            // of band is exactly what the storage audit reports. The editor
-            // degrades to empty instead of taking the whole page down.
-            $content = File::exists($absolute) ? File::get($absolute) : null;
+            $key = app(ContentStore::class)->fileKey(
+                app(DeploymentCommitter::class)->prefix($project, $working),
+                $selectedFile->path,
+            );
+            $content = app(ContentStore::class)->read($key);
         }
 
         $analyticsDays = in_array((int) $request->query('analytics_days'), [7, 30, 90], true)

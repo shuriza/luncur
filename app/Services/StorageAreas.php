@@ -3,19 +3,11 @@
 namespace App\Services;
 
 /**
- * The named areas of the private store.
+ * Stable area names shared by the content store and the local workspace.
  *
- * Four directories hold every artefact: `sites` (published and working
- * revisions), `staging` (work in progress), `exports` and `backups` (archives
- * awaiting a download). Their names were previously written as string literals
- * in six services, which meant the writer, the sweeper, and the quota report
- * each had their own copy of the layout — and a rename would have silently
- * orphaned content, because the sweeper decides what is stale by looking in a
- * path it spells itself.
- *
- * Object storage has no directories, so these will eventually be key prefixes
- * rather than paths. Resolving them here keeps that a change in one place, with
- * the callers unchanged.
+ * Immutable site snapshots and parked incoming uploads use these names as
+ * object-key prefixes. ZIP extraction and temporary archive creation use the
+ * local workspace areas, because those operations require seekable paths.
  */
 final class StorageAreas
 {
@@ -30,22 +22,42 @@ final class StorageAreas
     public const INCOMING = 'incoming';
 
     /**
-     * The key an area's content lives under.
+     * Resolve a local workspace area.
      *
-     * On an object store this would answer with a prefix instead of a path, and
-     * that is the shape the eventual port needs. It refuses to, for now: the
-     * callers have not been ported, and handing a bare prefix to code that
-     * still calls `File::isDirectory()` would resolve it against the working
-     * directory — writing tenant content where nothing looks for it, with no
-     * error anywhere. Refusing is the honest answer until the port lands.
+     * This method is intentionally limited to scratch areas. Durable content
+     * must go through ContentStore so an object disk is never mistaken for an
+     * operating-system path.
+     */
+    public static function workspacePath(string $area): string
+    {
+        if (! in_array($area, [self::STAGING, self::EXPORTS, self::BACKUPS], true)) {
+            throw new \InvalidArgumentException("Area {$area} bukan workspace lokal.");
+        }
+
+        $path = storage_path('app/private/'.$area);
+
+        return str_replace('/', DIRECTORY_SEPARATOR, $path);
+    }
+
+    /**
+     * Return a content-key prefix.
+     */
+    public static function prefix(string $area): string
+    {
+        return trim($area, '/');
+    }
+
+    /**
+     * Local compatibility path for diagnostics and existing local tooling.
+     *
+     * Site paths are not used by the object-store code path. Refusing them on a
+     * non-local disk keeps accidental legacy filesystem access loud.
      */
     public static function path(string $area): string
     {
-        if (! ContentDisk::isLocal()) {
+        if (! ContentDisk::isLocal() && in_array($area, [self::SITES, self::INCOMING], true)) {
             throw new \RuntimeException(
-                'Disk konten "'.ContentDisk::name().'" belum didukung: area penyimpanan '
-                .'masih dijalankan dengan operasi direktori. Pakai disk lokal '
-                .'(LUNCUR_CONTENT_DISK=local) sampai pemanggilnya diporting.',
+                'Area content "'.ContentDisk::name().'" harus diakses melalui ContentStore, bukan path lokal.',
             );
         }
 

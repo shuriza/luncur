@@ -56,14 +56,14 @@ class DeploymentSnapshotService
 
         try {
             // The bytes always come from the project that owns the snapshot.
-            $from = $this->committer->directory($sourceProject, $source);
+            $fromPrefix = $this->committer->prefix($sourceProject, $source);
 
             if ($paths === null) {
-                if (! File::copyDirectory($from, $staging)) {
+                if (! app(ContentStore::class)->materializePrefix($fromPrefix, $staging)) {
                     throw ValidationException::withMessages(['restore' => 'Snapshot tidak dapat disiapkan.']);
                 }
             } else {
-                $this->copySelectedFiles($project, $from, $staging, $paths, $sameProject);
+                $this->copySelectedFiles($project, $fromPrefix, $staging, $paths, $sameProject);
             }
 
             return $this->committer->publishDirectory(
@@ -87,7 +87,7 @@ class DeploymentSnapshotService
      */
     private function copySelectedFiles(
         Project $project,
-        string $from,
+        string $fromPrefix,
         string $staging,
         array $paths,
         bool $sameProject,
@@ -102,7 +102,10 @@ class DeploymentSnapshotService
                 $current[mb_strtolower($file->path, 'UTF-8')] = $file->path;
             }
 
-            if (! File::copyDirectory($this->committer->directory($project, $base), $staging)) {
+            if (! app(ContentStore::class)->materializePrefix(
+                $this->committer->prefix($project, $base),
+                $staging,
+            )) {
                 throw ValidationException::withMessages(['restore' => 'Ruang kerja tidak dapat disiapkan.']);
             }
         }
@@ -125,18 +128,15 @@ class DeploymentSnapshotService
             // would then be reported as containing a path it does not have.
             $this->planner->assertNoPathConflict($current, $normalized, $normalized, 'restore');
 
-            $origin = $this->archives->safeAbsolutePath($from, $normalized);
-            if (! File::isFile($origin)) {
+            $origin = app(ContentStore::class)->fileKey($fromPrefix, $normalized);
+            if (! app(ContentStore::class)->exists($origin)) {
                 throw ValidationException::withMessages([
                     'restore' => "File {$normalized} tidak ada pada deployment sumber.",
                 ]);
             }
 
             $target = $this->archives->safeAbsolutePath($staging, $normalized);
-            File::ensureDirectoryExists(dirname($target));
-            if (! File::copy($origin, $target)) {
-                throw ValidationException::withMessages(['restore' => "File {$normalized} tidak dapat dipulihkan."]);
-            }
+            app(ContentStore::class)->materializeFile($origin, $target);
 
             $current[mb_strtolower($normalized, 'UTF-8')] = $normalized;
         }
@@ -152,15 +152,18 @@ class DeploymentSnapshotService
         $files = $deployment->files()->orderBy('path')->get(['path']);
         abort_if($files->isEmpty(), 404);
 
-        $directory = $this->committer->directory($project, $deployment);
-        $exports = StorageAreas::path(StorageAreas::EXPORTS);
-        File::ensureDirectoryExists($exports);
-        $archive = tempnam($exports, 'deployment-');
-        if ($archive === false) {
-            throw new \RuntimeException('Arsip unduhan tidak dapat disiapkan.');
-        }
+        $workspace = app(LocalWorkspace::class);
+        $archive = $workspace->makeTemporaryFile(StorageAreas::EXPORTS, 'deployment-');
+        $directory = $workspace->makeDirectory(StorageAreas::STAGING);
 
         try {
+            if (! app(ContentStore::class)->materializePrefix(
+                $this->committer->prefix($project, $deployment),
+                $directory,
+            )) {
+                throw new \RuntimeException('Deployment tidak dapat dibaca dari penyimpanan.');
+            }
+
             $zip = new ZipArchive;
             if ($zip->open($archive, ZipArchive::OVERWRITE) !== true) {
                 throw new \RuntimeException('Arsip unduhan tidak dapat dibuka.');
@@ -180,13 +183,13 @@ class DeploymentSnapshotService
                 }
             }
 
-            clearstatcache(true, $archive);
-
             return $archive;
         } catch (\Throwable $exception) {
             File::delete($archive);
 
             throw $exception;
+        } finally {
+            File::deleteDirectory($directory);
         }
     }
 }

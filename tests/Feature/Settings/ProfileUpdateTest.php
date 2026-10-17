@@ -8,6 +8,7 @@ use App\Services\ProjectService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Fortify\Features;
 use Tests\TestCase;
 
@@ -24,6 +25,9 @@ class ProfileUpdateTest extends TestCase
         $this->testStoragePath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'luncur-profile-'.bin2hex(random_bytes(12));
         File::ensureDirectoryExists($this->testStoragePath);
         $this->app->useStoragePath($this->testStoragePath);
+        config(['filesystems.disks.local.root' => $this->testStoragePath.DIRECTORY_SEPARATOR.'app'.DIRECTORY_SEPARATOR.'private']);
+        Storage::forgetDisk('local');
+
     }
 
     protected function tearDown(): void

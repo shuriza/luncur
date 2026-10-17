@@ -10,7 +10,6 @@ use App\Models\Project;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\File;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use ZipArchive;
 
@@ -39,22 +38,28 @@ class ProjectBackupService
     ) {}
 
     /**
-     * Build a backup archive of one deployment and return its temporary path.
-     * The caller must delete the file after sending it.
+     * Build a local backup archive and return its path.
+     *
+     * The archive is always assembled from a local workspace, then the caller
+     * can download and delete it. Durable content comes from ContentStore, which
+     * has the same stream API on local and object disks.
      */
     public function export(Project $project, Deployment $deployment): string
     {
         abort_unless($deployment->project_id === $project->id, 404);
 
-        $directory = StorageAreas::path(StorageAreas::BACKUPS);
-        File::ensureDirectoryExists($directory);
-        $archive = tempnam($directory, 'project-backup-');
-
-        if ($archive === false) {
-            throw new \RuntimeException('Berkas cadangan tidak dapat disiapkan.');
-        }
+        $workspace = app(LocalWorkspace::class);
+        $archive = $workspace->makeTemporaryFile(StorageAreas::BACKUPS, 'project-backup-');
+        $directory = $workspace->makeDirectory(StorageAreas::STAGING);
 
         try {
+            if (! app(ContentStore::class)->materializePrefix(
+                app(DeploymentCommitter::class)->prefix($project, $deployment),
+                $directory,
+            )) {
+                throw new \RuntimeException('Deployment tidak dapat dibaca dari penyimpanan.');
+            }
+
             $zip = new ZipArchive;
             if ($zip->open($archive, ZipArchive::OVERWRITE) !== true) {
                 throw new \RuntimeException('Berkas cadangan tidak dapat dibuka.');
@@ -80,9 +85,7 @@ class ProjectBackupService
                 ];
 
                 foreach ($deployment->files()->orderBy('path')->get() as $file) {
-                    $absolute = $this->deployments->directory($project, $deployment)
-                        .DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $file->path);
-
+                    $absolute = $directory.DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $file->path);
                     if (! File::isFile($absolute)) {
                         throw new \RuntimeException("File {$file->path} hilang dari penyimpanan.");
                     }
@@ -111,6 +114,8 @@ class ProjectBackupService
             File::delete($archive);
 
             throw $exception;
+        } finally {
+            File::deleteDirectory($directory);
         }
     }
 
@@ -385,10 +390,7 @@ class ProjectBackupService
 
     private function stagingDirectory(): string
     {
-        $directory = StorageAreas::path(StorageAreas::STAGING).'/'.Str::ulid();
-        File::ensureDirectoryExists($directory);
-
-        return $directory;
+        return app(LocalWorkspace::class)->makeDirectory(StorageAreas::STAGING);
     }
 
     /**

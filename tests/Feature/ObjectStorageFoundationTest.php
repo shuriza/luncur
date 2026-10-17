@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Contracts\StorageCapacity;
 use App\Services\ContentDisk;
+use App\Services\HealthCheckService;
 use App\Services\LocalStorageCapacity;
 use App\Services\ObjectStorageCapacity;
 use App\Services\StorageAreas;
@@ -55,25 +56,22 @@ class ObjectStorageFoundationTest extends TestCase
         $this->beforeApplicationDestroyed(fn () => $this->resetDisk());
     }
 
-    public function test_the_content_disk_is_not_local_on_an_object_store(): void
+    public function test_the_content_disk_is_usable_on_an_object_store(): void
     {
         $this->assertFalse(ContentDisk::isLocal());
         $this->assertSame('luncur-object-test', ContentDisk::name());
-        $this->assertFalse(ContentDisk::supportsNonLocal());
-        $this->assertFalse(ContentDisk::isUsable());
+        $this->assertTrue(ContentDisk::supportsNonLocal());
+        $this->assertTrue(ContentDisk::isUsable());
     }
 
     /**
-     * The prefix shape is what the port needs, but it is deliberately not
-     * served yet: see `ContentDisk::supportsNonLocal()`. Handing a bare prefix
-     * to callers that still use directory primitives would resolve it against
-     * the working directory, so the refusal is the contract until they are
-     * ported.
+     * Legacy path callers stay loud even though the durable content workflow
+     * now uses ContentStore for object keys.
      */
-    public function test_areas_refuse_to_resolve_while_callers_are_unported(): void
+    public function test_legacy_content_paths_still_refuse_object_storage(): void
     {
         $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessageMatches('/belum didukung/');
+        $this->expectExceptionMessageMatches('/ContentStore/');
 
         StorageAreas::path(StorageAreas::SITES);
     }
@@ -111,6 +109,14 @@ class ObjectStorageFoundationTest extends TestCase
     public function test_writability_is_answered_by_trying(): void
     {
         $this->assertTrue(app(StorageCapacity::class)->isWritable());
+    }
+
+    public function test_readiness_reports_an_object_store_as_writable(): void
+    {
+        $report = app(HealthCheckService::class)->report();
+
+        $this->assertSame('ok', $report['checks']['storage']['status']);
+        $this->assertSame('dapat ditulis', $report['checks']['storage']['detail']);
     }
 
     /**

@@ -15,6 +15,7 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Gate;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class SiteController extends Controller
 {
@@ -24,7 +25,7 @@ class SiteController extends Controller
         private ProjectTrafficService $traffic,
     ) {}
 
-    public function public(Request $request, string $project, ?string $path = null): Response|BinaryFileResponse
+    public function public(Request $request, string $project, ?string $path = null): Response|BinaryFileResponse|StreamedResponse
     {
         $custom = $this->access->resolveHost($request->getHost());
         if ($custom instanceof Project) {
@@ -59,7 +60,7 @@ class SiteController extends Controller
     }
 
     /** Serve a verified custom host. The host router calls this before path routing. */
-    public function serveCustomDomain(Request $request, Project $project, ?string $path = null): Response|BinaryFileResponse
+    public function serveCustomDomain(Request $request, Project $project, ?string $path = null): Response|BinaryFileResponse|StreamedResponse
     {
         $response = $this->servePublished($project, $path);
         if ($request->isMethod('GET')
@@ -82,7 +83,7 @@ class SiteController extends Controller
     /**
      * Read-only access to a pinned deployment through a revocable share link.
      */
-    public function share(string $token, ?string $path = null): Response|BinaryFileResponse
+    public function share(string $token, ?string $path = null): Response|BinaryFileResponse|StreamedResponse
     {
         $resolved = $this->access->resolveShare($token);
         abort_unless($resolved !== null, 404);
@@ -117,7 +118,7 @@ class SiteController extends Controller
      * working copy of their owner, are reachable. A guessed deployment ID for
      * someone else's private work returns 404.
      */
-    public function versioned(Request $request, Project $project, Deployment $deployment, ?string $path = null): Response|BinaryFileResponse
+    public function versioned(Request $request, Project $project, Deployment $deployment, ?string $path = null): Response|BinaryFileResponse|StreamedResponse
     {
         abort_unless($deployment->project_id === $project->id, 404);
 
@@ -137,7 +138,7 @@ class SiteController extends Controller
         );
     }
 
-    private function servePublished(Project $project, ?string $path): Response|BinaryFileResponse
+    private function servePublished(Project $project, ?string $path): Response|BinaryFileResponse|StreamedResponse
     {
         $release = $project->publishedRelease;
         abort_unless($release instanceof Release, 404);
@@ -228,7 +229,7 @@ class SiteController extends Controller
         return redirect('/p/'.$this->token($project, $deployment->id).'/'.ltrim($path ?? '', '/'));
     }
 
-    public function capability(string $token, ?string $path = null): Response|BinaryFileResponse
+    public function capability(string $token, ?string $path = null): Response|BinaryFileResponse|StreamedResponse
     {
         $payload = $this->payload($token);
         $project = Project::withTrashed()->find($payload['project']);

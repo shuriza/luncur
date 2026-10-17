@@ -5,6 +5,8 @@ namespace App\Jobs;
 use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\User;
+use App\Services\ContentStore;
+use App\Services\DeploymentCommitter;
 use App\Services\SiteDeploymentService;
 use App\Services\StorageQuotaService;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -12,7 +14,6 @@ use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -77,16 +78,16 @@ class ProcessDeploymentJob implements ShouldQueue
             reservedSize: $size * 2,
         );
 
-        $path = 'deployments/incoming/'.Str::ulid().'-'.Str::slug(
+        $key = app(ContentStore::class)->incomingPrefix().'/'.Str::ulid().'-'.Str::slug(
             pathinfo($upload->getClientOriginalName(), PATHINFO_FILENAME),
         ).'.'.$upload->getClientOriginalExtension();
 
-        Storage::disk('local')->put($path, File::get($upload->getRealPath()));
+        app(ContentStore::class)->writeUpload($key, $upload);
 
         return new self(
             deploymentId: $deployment->id,
             actorId: $actor->id,
-            storedPath: $path,
+            storedPath: $key,
             originalName: $upload->getClientOriginalName(),
             expectedVersion: $expectedVersion,
             note: $note,
@@ -97,9 +98,9 @@ class ProcessDeploymentJob implements ShouldQueue
     {
         $deployment = Deployment::find($this->deploymentId);
         $project = $deployment?->project;
-        $absolute = Storage::disk('local')->path($this->storedPath);
+        $store = app(ContentStore::class);
 
-        if (! $deployment instanceof Deployment || ! $project instanceof Project || ! is_file($absolute)) {
+        if (! $deployment instanceof Deployment || ! $project instanceof Project || ! $store->exists($this->storedPath)) {
             $this->discard();
 
             return;
@@ -126,15 +127,23 @@ class ProcessDeploymentJob implements ShouldQueue
         /*
          * The parked upload is deliberately left in place when this throws: the
          * retry unpacks the same bytes, and discarding them here is what made
-         * `$tries` a no-op — the second attempt found no archive, returned
-         * quietly, and the queue recorded the job as successful with nothing to
-         * show for it. `failed()` discards it once the attempts are spent, and
-         * the maintenance sweep collects it if no worker ever returns.
+         * `$tries` a no-op. `failed()` discards it once the attempts are spent,
+         * and maintenance collects it if no worker ever returns.
          */
-        $deployments->prepareReservedDeployment(
-            $deployment,
-            new UploadedFile($absolute, $this->originalName, null, null, true),
-        );
+        $temporary = tempnam(sys_get_temp_dir(), 'luncur-job-');
+        if ($temporary === false) {
+            throw new \RuntimeException('Unggahan antrean tidak dapat disiapkan.');
+        }
+
+        try {
+            $store->materializeFile($this->storedPath, $temporary);
+            $deployments->prepareReservedDeployment(
+                $deployment,
+                new UploadedFile($temporary, $this->originalName, null, null, true),
+            );
+        } finally {
+            File::delete($temporary);
+        }
 
         $this->discard();
     }
@@ -180,7 +189,9 @@ class ProcessDeploymentJob implements ShouldQueue
         foreach ($stale as $deployment) {
             $project = $deployment->project;
             if ($project instanceof Project) {
-                File::deleteDirectory($deployments->directory($project, $deployment));
+                app(ContentStore::class)->deletePrefix(
+                    app(DeploymentCommitter::class)->prefix($project, $deployment),
+                );
             }
 
             $deployments->failDeployment($deployment, 'Revisi dihentikan karena melewati batas waktu.');
@@ -191,8 +202,6 @@ class ProcessDeploymentJob implements ShouldQueue
 
     private function discard(): void
     {
-        if (Storage::disk('local')->exists($this->storedPath)) {
-            Storage::disk('local')->delete($this->storedPath);
-        }
+        app(ContentStore::class)->deleteKey($this->storedPath);
     }
 }
