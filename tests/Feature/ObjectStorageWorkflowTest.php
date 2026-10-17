@@ -21,6 +21,7 @@ use Aws\S3\Exception\S3Exception;
 use Aws\S3\S3Client;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Tests\TestCase;
@@ -82,6 +83,8 @@ class ObjectStorageWorkflowTest extends TestCase
         $committer = app(DeploymentCommitter::class);
         $deployments = app(SiteDeploymentService::class);
 
+        $stagingBefore = File::directories(StorageAreas::workspacePath(StorageAreas::STAGING));
+
         $first = $deployments->deployUpload($project, $owner, $this->zipUpload([
             'index.html' => '<h1>Original</h1>',
             'about.html' => '<p>About</p>',
@@ -97,6 +100,14 @@ class ObjectStorageWorkflowTest extends TestCase
             $prefix.'/index.html',
         ], $keys);
         $this->assertSame('<h1>Original</h1>', $store->readRequired($store->fileKey($prefix, 'index.html')));
+
+        // The upload workspace must be consumed by the publish: leaving it
+        // behind accumulates a full copy of every site under `staging/`.
+        $this->assertSame(
+            $stagingBefore,
+            File::directories(StorageAreas::workspacePath(StorageAreas::STAGING)),
+            'Publish object storage meninggalkan workspace staging.',
+        );
         $this->assertTrue(app(SiteReadinessService::class)->report($first)['ready']);
 
         app(ProjectReleaseService::class)->publish(

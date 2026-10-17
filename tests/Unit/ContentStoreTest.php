@@ -58,6 +58,10 @@ class ContentStoreTest extends TestCase
             ], tap($store->files($prefix), function (array &$files): void {
                 sort($files);
             }));
+            $this->assertFalse(
+                File::isDirectory($workspace),
+                'Publish harus menghabiskan workspace: pemanggil hanya membersihkannya di jalur gagal.',
+            );
             $this->assertTrue($store->materializePrefix($prefix, $destination));
             $this->assertSame(
                 '<h1>Round trip</h1>',
