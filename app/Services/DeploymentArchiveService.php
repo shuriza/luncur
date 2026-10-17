@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Support\DeploymentRules;
 use Illuminate\Support\Facades\File;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use ZipArchive;
 
@@ -258,13 +257,18 @@ class DeploymentArchiveService
     }
 
     /**
-     * Create a fresh staging directory with an unguessable name.
+     * Create a fresh local staging directory with an unguessable name.
      */
     public function makeStagingDirectory(): string
     {
-        $directory = StorageAreas::path(StorageAreas::STAGING).'/'.Str::ulid();
-        File::ensureDirectoryExists($directory);
+        return app(LocalWorkspace::class)->makeDirectory(StorageAreas::STAGING);
+    }
 
-        return $directory;
+    /**
+     * Create a temporary local directory for an archive operation.
+     */
+    public function makeTemporaryDirectory(string $area): string
+    {
+        return app(LocalWorkspace::class)->makeDirectory($area);
     }
 }

@@ -34,18 +34,15 @@ return [
             'driver' => 'local',
             'root' => storage_path('app/private'),
             /*
-             * This disk holds every tenant's snapshots, backups, staging
-             * directories and parked uploads, and nothing reads it over HTTP:
-             * the application streams content through its own controllers,
-             * which apply the ownership and revision rules. Leaving the
-             * framework's signed-URL route enabled would add a second, weaker
-             * way to reach the same bytes for no benefit.
+             * This disk holds the local seekable workspace: ZIP extraction,
+             * mutation staging, and temporary export/backup archives. Durable
+             * snapshots and parked uploads use `luncur.content_disk` instead.
+             * Nothing reads this disk over HTTP.
              */
             'serve' => false,
             'throw' => false,
             'report' => false,
         ],
-
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

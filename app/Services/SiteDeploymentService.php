@@ -248,11 +248,11 @@ class SiteDeploymentService
             throw ValidationException::withMessages(['content' => 'Editor hanya mendukung teks UTF-8, bukan file biner.']);
         }
 
-        $source = $this->directory($project, $base);
+        $source = $this->committer->prefix($project, $base);
         $staging = $this->archives->makeStagingDirectory();
 
         try {
-            if (! File::copyDirectory($source, $staging)) {
+            if (! app(ContentStore::class)->materializePrefix($source, $staging)) {
                 throw ValidationException::withMessages([
                     'content' => 'Revisi tidak dapat disiapkan. Coba lagi.',
                 ]);
@@ -405,7 +405,10 @@ class SiteDeploymentService
             $staging = $this->archives->makeStagingDirectory();
 
             try {
-                if (! File::copyDirectory($this->directory($project, $base), $staging)) {
+                if (! app(ContentStore::class)->materializePrefix(
+                    $this->committer->prefix($project, $base),
+                    $staging,
+                )) {
                     throw ValidationException::withMessages(['path' => 'Revisi tidak dapat disiapkan.']);
                 }
 
@@ -430,7 +433,9 @@ class SiteDeploymentService
 
     public function deleteProjectFiles(Project $project): void
     {
-        File::deleteDirectory(StorageAreas::path(StorageAreas::SITES)."/{$project->id}");
+        app(ContentStore::class)->deletePrefix(
+            app(ContentStore::class)->projectPrefix($project->id),
+        );
     }
 
     /** The caller must delete the archive after sending it. */

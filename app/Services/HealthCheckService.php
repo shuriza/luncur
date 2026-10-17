@@ -94,7 +94,7 @@ class HealthCheckService
     {
         try {
             if (! $this->capacity->isWritable()) {
-                return $this->critical('down', 'direktori penyimpanan tidak dapat ditulis');
+                return $this->critical('down', 'penyimpanan tidak dapat ditulis');
             }
 
             $free = $this->capacity->freeBytes();

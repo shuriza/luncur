@@ -64,7 +64,7 @@ class SiteReadinessService
                 }
             }
 
-            $missing = $this->missingLocalReferences($deployment, $files, $document, $contents);
+            $missing = $this->missingLocalReferences($files, $document, $contents);
             foreach ($missing as $reference) {
                 $warnings[] = "{$document->path} merujuk {$reference} yang tidak ada pada snapshot ini.";
             }
@@ -137,14 +137,16 @@ class SiteReadinessService
 
     private function read(Deployment $deployment, DeploymentFile $file): ?string
     {
-        $absolute = app(SiteDeploymentService::class)->directory($deployment->project, $deployment)
-            .DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $file->path);
-
-        if (! is_file($absolute) || $file->size > SiteDeploymentService::MAX_EDIT_BYTES) {
+        if ($file->size > SiteDeploymentService::MAX_EDIT_BYTES) {
             return null;
         }
 
-        $contents = @file_get_contents($absolute);
+        $contents = app(ContentStore::class)->read(
+            app(ContentStore::class)->fileKey(
+                app(DeploymentCommitter::class)->prefix($deployment->project, $deployment),
+                $file->path,
+            ),
+        );
 
         return is_string($contents) ? $contents : null;
     }
@@ -153,7 +155,7 @@ class SiteReadinessService
      * @param  Collection<int, DeploymentFile>  $files
      * @return list<string>
      */
-    private function missingLocalReferences(Deployment $deployment, $files, DeploymentFile $document, string $contents): array
+    private function missingLocalReferences(Collection $files, DeploymentFile $document, string $contents): array
     {
         $known = $files->map(fn (DeploymentFile $file): string => mb_strtolower($file->path, 'UTF-8'))->all();
         $directory = dirname($document->path);

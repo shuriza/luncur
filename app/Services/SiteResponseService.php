@@ -7,8 +7,8 @@ use App\Models\DeploymentFile;
 use App\Models\Project;
 use App\Models\ProjectSlug;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\File;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * Turns a deployment snapshot into an HTTP response.
@@ -17,6 +17,10 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
  *  - `static` routing returns 404 for unknown paths;
  *  - `spa` routing falls back to the root document, but only for document
  *    requests, never for a missing asset.
+ *
+ * The content disk owns the final byte stream. On an object store this is a
+ * streamed response with correct size/type headers; on a local disk it is the
+ * adapter response, without pretending the object key has a filesystem path.
  *
  * HTML and CSS are rewritten so root-relative URLs resolve under the project
  * prefix. Only those two file types are rewritten; URLs assembled at runtime by
@@ -38,7 +42,7 @@ class SiteResponseService
 
     public const CONTENT_MARKER = '1';
 
-    public function __construct(private SiteDeploymentService $deployments) {}
+    public function __construct(private DeploymentCommitter $committer) {}
 
     /**
      * @param  array{routing: string, not_found: string|null, redirects?: list<array{from: string, to: string, status: int}>}  $configuration
@@ -50,7 +54,7 @@ class SiteResponseService
         array $configuration = ['routing' => 'static', 'not_found' => null],
         string $assetPrefix = '',
         ?string $redirectPrefix = null,
-    ): Response|BinaryFileResponse {
+    ): Response|BinaryFileResponse|StreamedResponse {
         $path = $this->normalizePath($requestedPath);
         foreach ($configuration['redirects'] ?? [] as $rule) {
             if ($rule['from'] !== '/'.$path) {
@@ -88,14 +92,15 @@ class SiteResponseService
             [$file, $status] = $fallback;
         }
 
-        $absolute = $this->deployments->directory($project, $deployment)
-            .DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $file->path);
-        abort_unless(File::isFile($absolute), 404);
-
         $headers = $this->headers($file);
 
         if ($this->isHtml($file) || $this->isCss($file)) {
-            $contents = File::get($absolute);
+            $key = app(ContentStore::class)->fileKey(
+                $this->committer->prefix($project, $deployment),
+                $file->path,
+            );
+            $contents = app(ContentStore::class)->read($key);
+            abort_unless($contents !== null, 404);
             $prefix = $assetPrefix !== '' ? $assetPrefix : '/s/'.rawurlencode($project->slug).'/';
             $contents = $this->isHtml($file)
                 ? $this->rewriteHtml($contents, $prefix, $file->path)
@@ -104,10 +109,15 @@ class SiteResponseService
             return response($contents, $status, $headers);
         }
 
-        // The fallback status must survive this branch too: a `not_found`
-        // document that is not HTML or CSS (a JSON error body, for instance)
-        // was served as 200, so a client could not tell a miss from a hit.
-        return response()->file($absolute, $headers)->setStatusCode($status);
+        $key = app(ContentStore::class)->fileKey(
+            $this->committer->prefix($project, $deployment),
+            $file->path,
+        );
+        $headers['Content-Length'] ??= (string) $file->size;
+        $response = app(ContentStore::class)->disk()->response($key, null, $headers);
+        $response->setStatusCode($status);
+
+        return $response;
     }
 
     /**

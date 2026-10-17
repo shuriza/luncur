@@ -78,7 +78,10 @@ class DeploymentAssetService
         $staging = $this->archives->makeStagingDirectory();
 
         try {
-            if (! File::copyDirectory($this->committer->directory($project, $base), $staging)) {
+            if (! app(ContentStore::class)->materializePrefix(
+                $this->committer->prefix($project, $base),
+                $staging,
+            )) {
                 throw ValidationException::withMessages(['assets' => 'Revisi tidak dapat disiapkan.']);
             }
 

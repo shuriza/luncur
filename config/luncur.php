@@ -70,15 +70,15 @@ return [
     'storage_free_floor_bytes' => (int) env('LUNCUR_STORAGE_FREE_FLOOR_MB', 1024) * 1048576,
 
     /*
-    | Which filesystem disk holds tenant content.
+    | Which filesystem disk holds durable tenant content.
     |
-    | Every artefact — revisions, staging, exports, backups, parked uploads —
-    | lives under one disk so the layout has one definition and swapping the
-    | driver is a configuration change, not a rewrite. `local` keeps today's
-    | behaviour; `s3` moves the same keys onto object storage.
+    | Immutable revision snapshots under `sites/` and parked queue uploads under
+    | `deployments/incoming/` use this disk. ZIP extraction, mutation workspaces,
+    | and temporary export/backup archives always stay on the local private
+    | workspace because they require seekable operating-system paths.
     |
-    | The default is read from `FILESYSTEM_DISK` only when this is left empty,
-    | because that key also governs unrelated disks the framework uses.
+    | `local` keeps a single-instance installation simple; an S3-compatible disk
+    | lets multiple instances share the same durable bytes.
     */
     'content_disk' => (string) (env('LUNCUR_CONTENT_DISK') ?: env('FILESYSTEM_DISK', 'local')),
 

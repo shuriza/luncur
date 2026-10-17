@@ -20,8 +20,6 @@ class DeploymentDiffService
 
     public const MAX_DIFF_LINES = 2000;
 
-    public function __construct(private SiteDeploymentService $deployments) {}
-
     /**
      * @return array{
      *     path: string,
@@ -171,14 +169,11 @@ class DeploymentDiffService
             return null;
         }
 
-        $absolute = $this->deployments->directory($project, $deployment)
-            .DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $file->path);
-
-        if (! is_file($absolute)) {
-            return null;
-        }
-
-        $contents = @file_get_contents($absolute);
+        $key = app(ContentStore::class)->fileKey(
+            app(DeploymentCommitter::class)->prefix($project, $deployment),
+            $file->path,
+        );
+        $contents = app(ContentStore::class)->read($key);
         if (! is_string($contents) || mb_check_encoding($contents, 'UTF-8') === false) {
             return null;
         }

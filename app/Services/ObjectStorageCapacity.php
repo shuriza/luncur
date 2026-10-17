@@ -31,22 +31,30 @@ class ObjectStorageCapacity implements StorageCapacity
     {
         $disk = ContentDisk::disk();
         $probe = '.luncur-write-probe-'.bin2hex(random_bytes(8));
+        $written = false;
 
         try {
             if (! $disk->put($probe, '')) {
                 return false;
             }
 
-            $readable = $disk->exists($probe);
+            $written = true;
 
-            $disk->delete($probe);
-
-            return $readable;
+            return $disk->exists($probe);
         } catch (Throwable) {
             // An unreachable endpoint or a rejected credential is exactly the
             // condition this probe reports. Reporting it as an exception would
             // turn an operator warning into a fatal error in /readyz.
             return false;
+        } finally {
+            if ($written) {
+                try {
+                    $disk->delete($probe);
+                } catch (Throwable) {
+                    // Cleanup failure should not turn a successful write/read
+                    // probe into a readiness outage.
+                }
+            }
         }
     }
 
