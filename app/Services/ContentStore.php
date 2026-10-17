@@ -158,6 +158,12 @@ final class ContentStore
 
     /**
      * Publish a local workspace under a previously unused prefix.
+     *
+     * The workspace is consumed on both drivers: a local disk moves the
+     * directory, an object disk uploads its streams and then removes it. Every
+     * caller relies on that, because they only clean up the workspace on the
+     * failure path — leaving it behind would accumulate a full copy of the site
+     * for every deploy, edit, restore, and import.
      */
     public function publishWorkspace(string $workspace, string $prefix): void
     {
@@ -201,6 +207,8 @@ final class ContentStore
             if (! $published) {
                 throw new RuntimeException('Deployment tidak berisi file.');
             }
+
+            File::deleteDirectory($workspace);
         } catch (\Throwable $exception) {
             try {
                 $this->deletePrefix($prefix);
