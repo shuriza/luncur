@@ -21,6 +21,10 @@ class UpdateProjectRequest extends ProjectMutationRequest
                 Rule::unique('projects', 'slug')->ignore($this->route('project')),
                 Rule::unique('project_slugs', 'slug')->ignore($this->route('project'), 'project_id'),
             ],
+            // Opt-in review gate. Only owner/admin reach this controller
+            // (`manageSettings`), the same boundary that decides who may
+            // approve a request.
+            'requires_release_approval' => ['sometimes', 'boolean'],
         ];
     }
 }

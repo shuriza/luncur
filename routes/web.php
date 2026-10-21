@@ -13,6 +13,7 @@ use App\Http\Controllers\ProjectController;
 use App\Http\Controllers\ProjectDomainController;
 use App\Http\Controllers\ProjectMemberController;
 use App\Http\Controllers\ProjectPreviewShareController;
+use App\Http\Controllers\ReleaseApprovalController;
 use App\Http\Controllers\SiteController;
 use App\Http\Controllers\StorageController;
 use App\Http\Controllers\TrashController;
@@ -110,6 +111,15 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('deployments.restore');
     Route::post('projects/{project}/unpublish', [DeploymentController::class, 'unpublish'])
         ->name('deployments.unpublish');
+    // The review gate is opt-in; these routes exist whether or not a project
+    // turned it on, and the service refuses them when it is off.
+    Route::post('projects/{project}/deployments/{deployment}/approval', [ReleaseApprovalController::class, 'request'])
+        ->name('releases.approval.request');
+    Route::post('projects/{project}/approvals/{approval}/approve', [ReleaseApprovalController::class, 'approve'])
+        ->name('releases.approval.approve');
+    Route::post('projects/{project}/approvals/{approval}/reject', [ReleaseApprovalController::class, 'reject'])
+        ->name('releases.approval.reject');
+
     Route::post('projects/{project}/configuration', [ProjectConfigurationController::class, 'update'])
         ->name('projects.configuration');
     Route::post('projects/{project}/webhook', [ProjectConfigurationController::class, 'updateWebhook'])

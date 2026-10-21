@@ -780,6 +780,30 @@ dengan 23 kapan saja. Alasan: 16/17/22 murah dan langsung menaikkan kualitas;
 
 ## Status terkini
 
+Batch 1–25 selesai. **Batch 25 (release approval) selesai**: sebuah proyek kini
+dapat mewajibkan peninjauan sebelum publikasi, tanpa mengubah perilaku proyek
+yang sudah ada.
+
+### Kontrak Batch 25
+
+- `projects.requires_release_approval` bersifat **opsional dan bawaan false**,
+  sehingga proyek lama tetap mempublikasikan seperti sebelumnya.
+- `ReleaseApproval` terikat pada **satu revisi dan hash pengaturan
+  penyajiannya**. Revisi baru atau perubahan routing/404 membatalkan
+  persetujuan, karena yang akan terbit bukan yang ditinjau.
+- Gerbang diperiksa di `ProjectReleaseService::publish()` — satu corong yang
+  dipakai dasbor, API CI, dan reconfigure — bukan per controller.
+- Mengajukan dapat dilakukan `editor`; **memutuskan hanya owner/admin**.
+
+### Verifikasi
+
+- `ReleaseApprovalTest` menambahkan 11 kasus, termasuk: proyek tanpa gerbang
+  tetap bisa publikasi, API CI tidak bisa melewati gerbang, reconfigure ikut
+  digate, editor tidak bisa menyetujui, persetujuan lintas proyek ditolak,
+  dan keputusan tidak dapat diubah dua kali.
+
+## Status terkini (Batch 24)
+
 Batch 1–24 selesai. **Batch 24 (production readiness center) selesai**: panel
 operator kini menampilkan laporan kesiapan yang **sama** dengan `/readyz` dan
 `luncur:doctor`, bukan laporan kedua yang dihitung dengan aturan berbeda.

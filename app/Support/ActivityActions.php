@@ -38,6 +38,12 @@ final class ActivityActions
 
     public const RESTORE_SNAPSHOT = 'restore_snapshot';
 
+    public const RELEASE_APPROVAL_REQUESTED = 'release_approval_requested';
+
+    public const RELEASE_APPROVED = 'release_approved';
+
+    public const RELEASE_REJECTED = 'release_rejected';
+
     public const RESTORE_FILES = 'restore_files';
 
     // Sharing and access.
@@ -96,6 +102,9 @@ final class ActivityActions
         self::RECONFIGURE => 'Pengaturan rilis diubah',
         self::RESTORE_SNAPSHOT => 'Snapshot dipulihkan ke ruang kerja',
         self::RESTORE_FILES => 'File terpilih dipulihkan',
+        self::RELEASE_APPROVAL_REQUESTED => 'Permintaan rilis diajukan',
+        self::RELEASE_APPROVED => 'Permintaan rilis disetujui',
+        self::RELEASE_REJECTED => 'Permintaan rilis ditolak',
         self::SHARE_CREATED => 'Link pratinjau dibuat',
         self::SHARE_REVOKED => 'Link pratinjau dicabut',
         self::DOMAIN_ADDED => 'Domain ditambahkan',
