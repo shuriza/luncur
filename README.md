@@ -981,6 +981,17 @@ Pemilik saja yang dapat menghapus proyek atau mengubah slug/nama, dan hanya
 owner yang dapat mengundang admin baru. Operator tidak memperoleh akses ke isi
 proyek privat.
 
+**Peninjauan rilis (opsional).** Di **Pengaturan → Wajib peninjauan sebelum
+rilis**, pemilik atau admin dapat mewajibkan persetujuan sebelum publikasi.
+Bila aktif, `editor` hanya dapat mengajukan permintaan; pemilik atau `admin`
+harus menyetujuinya. Persetujuan terikat pada **satu revisi dan pengaturan
+penyajiannya**, jadi revisi baru atau perubahan routing/404 memerlukan
+persetujuan baru. Penolakan wajib beralasan. Fitur ini **nonaktif secara
+bawaan**, sehingga proyek yang sudah ada tidak berubah perilakunya.
+
+API CI juga tunduk pada peninjauan ini: token dengan scope `publish` tidak
+dapat melewatinya.
+
 ### Entitlement dan batas pembayaran
 
 Paket yang berlaku (entitlement efektif) dihitung di satu tempat —

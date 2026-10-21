@@ -21,7 +21,10 @@ use Illuminate\Validation\ValidationException;
  */
 class ProjectReleaseService
 {
-    public function __construct(private SiteDeploymentService $deployments) {}
+    public function __construct(
+        private SiteDeploymentService $deployments,
+        private ReleaseApprovalService $approvals,
+    ) {}
 
     /**
      * @param  array{routing?: string, not_found?: string|null, redirects?: list<array{from: string, to: string, status: int}>}  $configuration
@@ -49,7 +52,15 @@ class ProjectReleaseService
             ]);
         }
 
+        // The review gate, when the project turned it on. It is checked here —
+        // in the one funnel every publish path already goes through — rather
+        // than in each controller, so neither the dashboard, the CI API, nor a
+        // reconfigure can reach publication by taking a different door. The
+        // gate sees the normalized configuration, because that is what will
+        // actually be served.
         $normalized = $this->normalizeConfiguration($configuration, $deployment);
+
+        $this->approvals->assertPublishable($project, $deployment, $normalized);
 
         return DB::transaction(function () use ($project, $actor, $deployment, $normalized, $expectedVersion, $note, $action): Release {
             $current = $this->lockProject($project, $expectedVersion);

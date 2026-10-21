@@ -11,11 +11,13 @@ use App\Models\Project;
 use App\Models\ProjectInvitation;
 use App\Models\ProjectMember;
 use App\Models\Release;
+use App\Models\ReleaseApproval;
 use App\Services\AccountPlanService;
 use App\Services\ContentStore;
 use App\Services\DeploymentCommitter;
 use App\Services\ProjectService;
 use App\Services\ProjectTrafficService;
+use App\Services\ReleaseApprovalService;
 use App\Services\SiteDeploymentService;
 use App\Services\SiteReadinessService;
 use App\Support\ActivityActions;
@@ -119,6 +121,9 @@ class ProjectController extends Controller
                 'workingDeploymentId' => $project->working_deployment_id,
                 'publishedRelease' => $this->releaseSummary($project->publishedRelease),
                 'configuration' => $project->servingConfiguration(),
+                'requiresReleaseApproval' => (bool) $project->requires_release_approval,
+                'canReviewReleases' => app(ReleaseApprovalService::class)->canReview($project, $request->user()),
+                'pendingApprovals' => $this->pendingApprovals($project),
                 'updatedAt' => $project->updated_at?->toIso8601String(),
                 'canManageMembers' => Gate::allows('manageMembers', $project),
                 'canUpdate' => Gate::allows('update', $project),
@@ -276,6 +281,14 @@ class ProjectController extends Controller
         $name = $validated['name'] ?? null;
         $slug = is_string($slug) && $slug !== $project->slug ? $slug : null;
         $name = is_string($name) && $name !== $project->name ? $name : null;
+        $requiresApproval = $validated['requires_release_approval'] ?? null;
+
+        if ($requiresApproval !== null && (bool) $requiresApproval !== (bool) $project->requires_release_approval) {
+            // Turning the gate off publishes nothing by itself, and turning it
+            // on does not invalidate work already reviewed: pending requests
+            // keep their meaning, they just stop being required.
+            $project->forceFill(['requires_release_approval' => (bool) $requiresApproval])->save();
+        }
 
         if ($slug !== null || $name !== null) {
             $project = $this->projects->updateIdentity(
@@ -365,6 +378,32 @@ class ProjectController extends Controller
             'configuration' => $release->configuration,
             'publishedAt' => $release->created_at?->toIso8601String(),
         ];
+    }
+
+    /**
+     * Requests waiting on a decision.
+     *
+     * @return list<array{id: string, deploymentId: string, requestedBy: string|null, note: string|null, createdAt: string}>
+     */
+    private function pendingApprovals(Project $project): array
+    {
+        return array_values(ReleaseApproval::query()
+            ->where('project_id', $project->id)
+            ->where('status', ReleaseApproval::STATUS_PENDING)
+            ->with('requester:id,name,email')
+            ->latest('id')
+            ->limit(20)
+            ->get()
+            ->map(fn (ReleaseApproval $approval): array => [
+                'id' => $approval->id,
+                'deploymentId' => $approval->deployment_id,
+                // An approval outlives the account that requested it: the
+                // relation is nulled rather than deleted.
+                'requestedBy' => $approval->requester?->email,
+                'note' => $approval->note,
+                'createdAt' => $approval->created_at->toIso8601String(),
+            ])
+            ->all());
     }
 
     /** @return array{days: int, totalViews: int, daily: list<array{date: string, views: int}>, topPages: list<array{path: string, views: int}>} */

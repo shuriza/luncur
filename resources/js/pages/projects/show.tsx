@@ -75,6 +75,7 @@ import {
     revoke as revokeInvitation,
 } from '@/routes/projects/members';
 import { destroy as destroyShare, store as storeShare } from '@/routes/shares';
+import releases from '@/routes/releases';
 
 /**
  * Surface the first message of a failed Inertia visit.
@@ -125,8 +126,18 @@ type Project = {
     isOwner: boolean;
     webhookUrl: string | null;
     hasWebhookSecret: boolean;
+    requiresReleaseApproval: boolean;
+    canReviewReleases: boolean;
+    pendingApprovals: PendingApproval[];
 };
 
+type PendingApproval = {
+    id: string;
+    deploymentId: string;
+    requestedBy: string | null;
+    createdAt: string;
+    note: string | null;
+};
 type SelectedFile = {
     id: number;
     path: string;
@@ -330,6 +341,7 @@ export default function ProjectShow({
     const settings = useForm({
         name: project.name,
         slug: project.slug,
+        requires_release_approval: project.requiresReleaseApproval,
         base_version: project.lockVersion,
     });
     const configure = useForm({
@@ -1688,6 +1700,32 @@ export default function ProjectShow({
                                     </p>
                                 )}
                             </div>
+                            <label className="flex items-start gap-2 rounded-xl border p-3">
+                                <input
+                                    type="checkbox"
+                                    checked={
+                                        settings.data.requires_release_approval
+                                    }
+                                    onChange={(event) =>
+                                        settings.setData(
+                                            'requires_release_approval',
+                                            event.target.checked,
+                                        )
+                                    }
+                                    className="mt-0.5"
+                                />
+                                <span>
+                                    <span className="block text-xs font-semibold">
+                                        Wajib peninjauan sebelum rilis
+                                    </span>
+                                    <span className="text-muted-foreground block text-[10px]">
+                                        Editor hanya dapat mengajukan
+                                        permintaan; pemilik atau admin harus
+                                        menyetujuinya sebelum revisi bisa
+                                        dipublikasikan.
+                                    </span>
+                                </span>
+                            </label>
                             <button
                                 type="submit"
                                 disabled={settings.processing}
@@ -2008,6 +2046,117 @@ export default function ProjectShow({
                                     : 'Simpan pengaturan rilis'}
                             </button>
                         </form>
+
+                        {project.requiresReleaseApproval &&
+                            project.canReviewReleases && (
+                                <section className="luncur-card space-y-3 rounded-2xl p-5">
+                                    <h2 className="flex items-center gap-2 text-sm font-bold">
+                                        Permintaan rilis
+                                    </h2>
+                                    <p className="text-muted-foreground text-xs">
+                                        Setiap publikasi pada proyek ini harus
+                                        disetujui. Persetujuan terikat pada satu
+                                        revisi dan pengaturan penyajiannya, jadi
+                                        revisi atau pengaturan baru memerlukan
+                                        persetujuan baru.
+                                    </p>
+                                    {project.pendingApprovals.length === 0 ? (
+                                        <p className="text-muted-foreground text-xs">
+                                            Tidak ada permintaan yang menunggu.
+                                        </p>
+                                    ) : (
+                                        <ul className="space-y-2">
+                                            {project.pendingApprovals.map(
+                                                (approval) => (
+                                                    <li
+                                                        key={approval.id}
+                                                        className="space-y-2 rounded-xl border p-3"
+                                                    >
+                                                        <p className="text-xs">
+                                                            <span className="font-semibold">
+                                                                {approval.requestedBy ??
+                                                                    'Seseorang'}
+                                                            </span>{' '}
+                                                            meminta revisi{' '}
+                                                            <span className="font-mono text-[10px]">
+                                                                {
+                                                                    approval.deploymentId
+                                                                }
+                                                            </span>
+                                                        </p>
+                                                        {approval.note && (
+                                                            <p className="text-muted-foreground text-[11px]">
+                                                                {approval.note}
+                                                            </p>
+                                                        )}
+                                                        <div className="flex gap-2">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    router.post(
+                                                                        releases.approval.approve.url(
+                                                                            {
+                                                                                project:
+                                                                                    project.id,
+                                                                                approval:
+                                                                                    approval.id,
+                                                                            },
+                                                                        ),
+                                                                        {},
+                                                                        {
+                                                                            preserveScroll: true,
+                                                                        },
+                                                                    )
+                                                                }
+                                                                className="rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-bold text-white"
+                                                            >
+                                                                Setujui
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    const reason =
+                                                                        window.prompt(
+                                                                            'Alasan penolakan:',
+                                                                        );
+                                                                    if (
+                                                                        reason ===
+                                                                            null ||
+                                                                        reason.trim() ===
+                                                                            ''
+                                                                    ) {
+                                                                        return;
+                                                                    }
+                                                                    router.post(
+                                                                        releases.approval.reject.url(
+                                                                            {
+                                                                                project:
+                                                                                    project.id,
+                                                                                approval:
+                                                                                    approval.id,
+                                                                            },
+                                                                        ),
+                                                                        {
+                                                                            rejection_reason:
+                                                                                reason,
+                                                                        },
+                                                                        {
+                                                                            preserveScroll: true,
+                                                                        },
+                                                                    );
+                                                                }}
+                                                                className="rounded-lg border border-red-300 px-3 py-1.5 text-[11px] font-bold text-red-700"
+                                                            >
+                                                                Tolak
+                                                            </button>
+                                                        </div>
+                                                    </li>
+                                                ),
+                                            )}
+                                        </ul>
+                                    )}
+                                </section>
+                            )}
 
                         <form
                             onSubmit={saveWebhook}
