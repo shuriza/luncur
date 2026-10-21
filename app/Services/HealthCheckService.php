@@ -84,8 +84,10 @@ class HealthCheckService
             }
 
             return $this->critical('ok', $connection);
-        } catch (Throwable $exception) {
-            return $this->critical('down', $exception->getMessage());
+        } catch (Throwable) {
+            // The exception carries the connection string. An operator reading
+            // this on a panel does not need it, and must not be shown it.
+            return $this->critical('down', 'basis data tidak dapat dihubungi');
         }
     }
 
@@ -114,8 +116,8 @@ class HealthCheckService
             }
 
             return $this->critical('ok', 'dapat ditulis');
-        } catch (Throwable $exception) {
-            return $this->critical('down', $exception->getMessage());
+        } catch (Throwable) {
+            return $this->critical('down', 'penyimpanan tidak dapat digunakan');
         }
     }
 

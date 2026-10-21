@@ -323,8 +323,10 @@ class DoctorCommand extends Command
                     ? "{$connection}, {$ran}/{$pending} migrasi dijalankan — ada migrasi tertunda, jalankan `php artisan migrate`"
                     : "{$connection}, {$ran}/{$pending} migrasi dijalankan",
             );
-        } catch (Throwable $exception) {
-            $this->add('Basis data', 'fail', $exception->getMessage());
+        } catch (Throwable) {
+            // Same reason as the shared health check: the message carries the
+            // connection string, and an operator does not need it.
+            $this->add('Basis data', 'fail', 'tidak dapat dihubungi');
         }
     }
 

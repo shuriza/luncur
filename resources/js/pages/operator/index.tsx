@@ -68,6 +68,15 @@ type Props = {
     audit: AuditPage;
     auditFilters: { action: string; project: string };
     auditActions: Array<{ value: string; label: string }>;
+    readiness: {
+        status: string;
+        ready: boolean;
+        checks: Record<
+            string,
+            { status: string; severity: string; detail: string }
+        >;
+    };
+
     storage: {
         orphan_directories: string[];
         orphan_project_directories: string[];
@@ -91,6 +100,39 @@ type Props = {
         oldestProcessingSeconds: number | null;
     };
 };
+
+/**
+ * The same checks `/readyz` answers and `luncur:doctor` prints. The verdict is
+ * shared, so a degraded advisory component — a log mailer — reads as "needs
+ * attention" here without claiming the instance has stopped serving.
+ */
+const READINESS_LABELS: Record<string, string> = {
+    database: 'Basis data',
+    storage: 'Penyimpanan',
+    queue: 'Antrean',
+    mail: 'Email',
+};
+
+const READINESS_STATUS_LABELS: Record<string, string> = {
+    ok: 'Sehat',
+    degraded: 'Perlu perhatian',
+    down: 'Tidak tersedia',
+};
+
+const SEVERITY_LABELS: Record<string, string> = {
+    critical: 'kritis',
+    advisory: 'peringatan',
+};
+
+function readinessStatusClass(status: string): string {
+    if (status === 'down')
+        return 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300';
+    if (status === 'degraded')
+        return 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300';
+
+    return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300';
+}
+
 function formatBytes(bytes: number | null): string {
     if (bytes === null) return 'Tidak diketahui';
     if (bytes < 1024 * 1024 * 1024)
@@ -105,6 +147,7 @@ export default function OperatorIndex({
     audit,
     auditFilters,
     auditActions,
+    readiness,
     storage,
     freeSpace,
     queuedJobs,
@@ -310,6 +353,56 @@ export default function OperatorIndex({
                             </p>
                         </div>
                     ))}
+                </section>
+
+                <section className="luncur-card space-y-3 rounded-2xl p-5">
+                    <h2 className="flex items-center gap-2 text-sm font-bold">
+                        {readiness.ready ? (
+                            <ServerCog className="size-4 text-blue-600" />
+                        ) : (
+                            <AlertTriangle className="size-4 text-red-600" />
+                        )}
+                        Kesiapan instance
+                    </h2>
+                    <p className="text-muted-foreground text-xs">
+                        Laporan yang sama dengan <code>/readyz</code> dan{' '}
+                        <code>luncur:doctor</code>. Komponen kritis yang
+                        benar-benar tidak tersedia mengeluarkan instance dari
+                        rotasi; komponen peringatan tidak.
+                    </p>
+                    <p className="text-xs font-semibold">
+                        {readiness.ready
+                            ? 'Siap menerima trafik.'
+                            : 'Tidak siap menerima trafik.'}
+                    </p>
+                    <ul className="space-y-2">
+                        {Object.entries(readiness.checks).map(
+                            ([key, check]) => (
+                                <li
+                                    key={key}
+                                    className="flex flex-wrap items-center gap-2 rounded-xl border p-2.5 text-xs"
+                                >
+                                    <span className="font-semibold">
+                                        {READINESS_LABELS[key] ?? key}
+                                    </span>
+                                    <span
+                                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${readinessStatusClass(check.status)}`}
+                                    >
+                                        {READINESS_STATUS_LABELS[
+                                            check.status
+                                        ] ?? check.status}
+                                    </span>
+                                    <span className="text-muted-foreground text-[10px] uppercase">
+                                        {SEVERITY_LABELS[check.severity] ??
+                                            check.severity}
+                                    </span>
+                                    <span className="text-muted-foreground ml-auto text-[11px]">
+                                        {check.detail}
+                                    </span>
+                                </li>
+                            ),
+                        )}
+                    </ul>
                 </section>
 
                 <section className="luncur-card space-y-3 rounded-2xl p-5">

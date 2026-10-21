@@ -16,6 +16,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
+use Inertia\Testing\AssertableInertia as Assert;
 use Tests\TestCase;
 use ZipArchive;
 
@@ -285,6 +286,66 @@ class OperationalReadinessTest extends TestCase
         $this->assertSame(0, $exit);
         $this->assertStringContainsString('Kesiapan (readyz)', $output);
         $this->assertStringContainsString('siap menerima trafik', $output);
+    }
+
+    /**
+     * The operator panel shows the same verdict as `/readyz`, from the same
+     * report. Its job is to be readable, not to be a second opinion: a
+     * degraded advisory component must appear as needing attention while the
+     * instance is still reported ready.
+     */
+    public function test_the_operator_panel_reports_the_same_readiness_as_the_probe(): void
+    {
+        config([
+            'luncur.operator_emails' => ['operator@example.test'],
+            // A degraded advisory component: the queue is enabled while the
+            // driver is still sync.
+            'luncur.queue_deployments' => true,
+            'queue.default' => 'sync',
+        ]);
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+
+        $this->actingAs($operator)
+            ->get(route('operator.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('operator/index')
+                ->where('readiness.ready', true)
+                ->where('readiness.status', 'degraded')
+                ->where('readiness.checks.queue.severity', 'advisory')
+                ->where('readiness.checks.queue.status', 'degraded')
+                ->where('readiness.checks.database.severity', 'critical'))
+            // The detail is safe to show an operator, but the storage path is
+            // not: it is machine-local and would let a panel reader
+            // reconstruct the layout of the host.
+            ->assertDontSee($this->testStoragePath);
+    }
+
+    /**
+     * A critical component that is actually down takes the instance out of
+     * rotation, and the panel has to say so rather than showing a green row
+     * that disagrees with the load balancer.
+     */
+    public function test_the_operator_panel_reports_a_critical_component_that_is_down_as_unready(): void
+    {
+        config(['luncur.operator_emails' => ['operator@example.test']]);
+        $operator = User::factory()->create(['email' => 'operator@example.test']);
+
+        $blocker = $this->testStoragePath.'/bukan-direktori';
+        File::put($blocker, 'x');
+        config(['filesystems.disks.local.root' => $blocker]);
+        Storage::forgetDisk('local');
+
+        $this->getJson('/readyz')
+            ->assertStatus(503)
+            ->assertJsonPath('ready', false);
+
+        $this->actingAs($operator)
+            ->get(route('operator.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('readiness.ready', false)
+                ->where('readiness.checks.storage.status', 'down'));
     }
 
     /** @param array<string, string> $files */
