@@ -7,6 +7,7 @@ use App\Models\Deployment;
 use App\Models\Project;
 use App\Models\User;
 use App\Services\EntitlementResolver;
+use App\Services\HealthCheckService;
 use App\Services\ProjectReleaseService;
 use App\Services\ProjectService;
 use App\Services\SiteDeploymentService;
@@ -34,6 +35,7 @@ class OperatorController extends Controller
         private SiteDeploymentService $deployments,
         private ProjectService $projects,
         private EntitlementResolver $plans,
+        private HealthCheckService $health,
     ) {}
 
     public function index(Request $request): Response
@@ -49,6 +51,10 @@ class OperatorController extends Controller
         if ($auditProject !== '' && ! preg_match('/^[0-9A-HJKMNP-TV-Z]{26}$/i', $auditProject)) {
             $auditProject = '';
         }
+        // One readiness report, shared with `/readyz` and `luncur:doctor`, so
+        // an operator reading this panel sees the same verdict as the load
+        // balancer — not a second opinion computed from different rules.
+        $readiness = $this->health->report();
 
         return Inertia::render('operator/index', [
             'projects' => Project::query()
@@ -138,6 +144,19 @@ class OperatorController extends Controller
                     'label' => ActivityActions::label($action),
                 ])
                 ->values(),
+            // One readiness report, shared with `/readyz` and `luncur:doctor`,
+            // so this panel cannot disagree with the load balancer. Only status
+            // labels and safe details are exposed: the same report is what the
+            // public probes strip down before answering infrastructure.
+            'readiness' => [
+                'status' => $readiness['status'],
+                'ready' => $this->health->ready($readiness['checks']),
+                'checks' => collect($readiness['checks'])->map(fn (array $check): array => [
+                    'status' => $check['status'],
+                    'severity' => $check['severity'],
+                    'detail' => $check['detail'],
+                ])->all(),
+            ],
             'storage' => $this->maintenance->inspect(),
             'freeSpace' => $this->maintenance->freeSpace(),
             'queuedJobs' => DB::table('jobs')->count(),

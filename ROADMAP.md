@@ -780,9 +780,35 @@ dengan 23 kapan saja. Alasan: 16/17/22 murah dan langsung menaikkan kualitas;
 
 ## Status terkini
 
-Batch 1–23 selesai. **Batch 20 (object storage) selesai**: durabel content
-tidak lagi bergantung pada path filesystem lokal dan dapat dipindahkan ke disk
-S3-compatible melalui `LUNCUR_CONTENT_DISK`.
+Batch 1–24 selesai. **Batch 24 (production readiness center) selesai**: panel
+operator kini menampilkan laporan kesiapan yang **sama** dengan `/readyz` dan
+`luncur:doctor`, bukan laporan kedua yang dihitung dengan aturan berbeda.
+
+### Kontrak Batch 24
+
+- `HealthCheckService::report()` menjadi satu sumber verdict. `/readyz`,
+  `luncur:doctor`, dan panel operator membaca laporan yang sama.
+- Panel operator menerima prop `readiness` berisi `status`, `ready`, dan
+  `checks` (status, severity, detail per komponen).
+- Detail kini aman untuk operator: kegagalan basis data tidak lagi menampilkan
+  pesan exception, yang memuat connection string.
+- Komponen kritis yang `down` mengeluarkan instance dari rotasi; komponen
+  peringatan (`advisory`) tidak.
+
+### Temuan dan perbaikan
+
+Test baru menemukan cacat nyata: **panel operator mengembalikan 500 tepat saat
+penyimpanan rusak** — `freeBytes()` membangun ulang adapter Flysystem, dan root
+yang berupa berkas membuatnya melempar saat membuat direktori. Panel insiden
+tidak boleh mati justru ketika insiden terjadi. `LocalStorageCapacity` kini
+menjawab "tidak diketahui" alih-alih melempar; yang melaporkan penyimpanan
+tidak dapat dipakai adalah pemeriksaan kesiapan.
+
+### Verifikasi
+
+- `OperationalReadinessTest` menambahkan dua kasus: panel melaporkan verdict
+  yang sama dengan probe, dan komponen kritis yang mati membuat panel
+  melaporkan tidak siap (sebelumnya 500).
 
 ### Kontrak Batch 20
 

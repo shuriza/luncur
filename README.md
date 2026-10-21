@@ -418,8 +418,9 @@ Panel operator (`/operator`) hanya dapat dibuka akun pada
 `LUNCUR_OPERATOR_EMAILS`; akun lain mendapat `403`. Panel ini mengatur status
 layanan platform dan **tidak** memberi akses otomatis ke isi website privat.
 
-Yang tersedia:
-
+- **Kesiapan instance:** laporan yang sama dengan `/readyz` dan
+  `luncur:doctor`. Komponen kritis yang benar-benar tidak tersedia
+  mengeluarkan instance dari rotasi; komponen peringatan tidak.
 - **Status platform:** jumlah proyek, revisi, proyek di sampah, proyek
   ditangguhkan, antrean job, job gagal, revisi sedang diproses, revisi gagal,
   umur revisi tertahan, ruang disk, dan masalah penyimpanan.

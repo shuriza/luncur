@@ -15,9 +15,22 @@ use Illuminate\Support\Facades\Storage;
  */
 class LocalStorageCapacity implements StorageCapacity
 {
+    /**
+     * Free space is a diagnostic, never a gate.
+     *
+     * Resolving the disk rebuilds its adapter, and a root that cannot be used
+     * makes Flysystem throw while creating it. That is exactly the moment an
+     * operator opens the panel, so a broken store must answer "unknown" here
+     * instead of taking the whole page down with it: the readiness check is
+     * what reports the store as unusable.
+     */
     public function freeBytes(): ?int
     {
-        $root = Storage::disk('local')->path('');
+        try {
+            $root = Storage::disk('local')->path('');
+        } catch (\Throwable) {
+            return null;
+        }
 
         $free = @disk_free_space($root);
 
@@ -26,7 +39,11 @@ class LocalStorageCapacity implements StorageCapacity
 
     public function isWritable(): bool
     {
-        $root = Storage::disk('local')->path('');
+        try {
+            $root = Storage::disk('local')->path('');
+        } catch (\Throwable) {
+            return false;
+        }
 
         return is_dir($root) && is_writable($root);
     }
