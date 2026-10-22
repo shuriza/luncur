@@ -1,6 +1,7 @@
 <?php
 
 use App\Console\Commands\PruneTrafficCommand;
+use App\Console\Commands\PublishScheduledCommand;
 use App\Console\Commands\PurgeTrashCommand;
 use App\Console\Commands\ReapDeploymentsCommand;
 use Illuminate\Foundation\Inspiring;
@@ -28,6 +29,13 @@ Schedule::command(ReapDeploymentsCommand::class)
 Schedule::command(PurgeTrashCommand::class)
     ->dailyAt('03:30')
     ->withoutOverlapping();
+
+// A publication the owner asked for earlier. It runs on the minute because
+// that is the granularity the schedule form offers, and it must not overlap:
+// two passes claiming the same row would publish one revision twice.
+Schedule::command(PublishScheduledCommand::class)
+    ->everyMinute()
+    ->withoutOverlapping(10);
 
 // Aggregated traffic older than the analytics window is unreachable, so this
 // only reclaims space. It runs off the hour to avoid colliding with the trash

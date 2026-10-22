@@ -12,6 +12,7 @@ use App\Models\ProjectInvitation;
 use App\Models\ProjectMember;
 use App\Models\Release;
 use App\Models\ReleaseApproval;
+use App\Models\ScheduledPublication;
 use App\Services\AccountPlanService;
 use App\Services\ContentStore;
 use App\Services\DeploymentCommitter;
@@ -124,7 +125,7 @@ class ProjectController extends Controller
                 'requiresReleaseApproval' => (bool) $project->requires_release_approval,
                 'canReviewReleases' => app(ReleaseApprovalService::class)->canReview($project, $request->user()),
                 'pendingApprovals' => $this->pendingApprovals($project),
-                'updatedAt' => $project->updated_at?->toIso8601String(),
+                'pendingSchedules' => $this->pendingSchedules($project),
                 'canManageMembers' => Gate::allows('manageMembers', $project),
                 'canUpdate' => Gate::allows('update', $project),
                 'canPublish' => Gate::allows('publish', $project),
@@ -402,6 +403,32 @@ class ProjectController extends Controller
                 'requestedBy' => $approval->requester?->email,
                 'note' => $approval->note,
                 'createdAt' => $approval->created_at->toIso8601String(),
+            ])
+            ->all());
+    }
+
+    /**
+     * Publications this project is still waiting on.
+     *
+     * `lastError` is surfaced deliberately: a schedule that was due but could
+     * not publish is otherwise invisible, and the owner would believe the
+     * launch happened when it did not.
+     *
+     * @return list<array{id: string, deploymentId: string, publishAt: string, note: string|null, lastError: string|null}>
+     */
+    private function pendingSchedules(Project $project): array
+    {
+        return array_values($project->scheduledPublications()
+            ->where('status', ScheduledPublication::STATUS_PENDING)
+            ->orderBy('publish_at')
+            ->limit(20)
+            ->get()
+            ->map(fn (ScheduledPublication $schedule): array => [
+                'id' => $schedule->id,
+                'deploymentId' => $schedule->deployment_id,
+                'publishAt' => $schedule->publish_at->toIso8601String(),
+                'note' => $schedule->note,
+                'lastError' => $schedule->last_error,
             ])
             ->all());
     }

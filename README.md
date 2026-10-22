@@ -219,6 +219,14 @@ Akun dengan email tersebut dapat membuka `/operator`.
 6. **Pantau dan kolaborasi.** Owner melihat analytics publik 7/30/90 hari dan
    CSV agregat; paket Studio mendukung undangan tim dengan peran terpisah.
 
+Revisi juga dapat **dijadwalkan** terbit di kemudian hari dari panel Publikasi.
+Revisi dikunci saat dijadwalkan — bukan "apa pun yang terbaru saat itu" — dan
+pengaturan penyajian ikut tersimpan, jadi perubahan setelahnya tidak ikut
+terbit. Penjadwalan memakai hak `publish` yang sama, dan gerbang peninjauan
+tetap berlaku: jadwal menunggu sampai disetujui. Bila proyek ditangguhkan saat
+jadwal tiba, publikasi ditunda dan alasannya tampil di panel, bukan dibatalkan.
+Jadwal dijalankan `luncur:publish-scheduled`, yang butuh scheduler aktif.
+
 Revisi lama dapat dibandingkan dengan rilis aktif dan dipulihkan seluruhnya
 atau hanya file yang Anda centang.
 
@@ -539,13 +547,12 @@ Override yang kosong, bukan angka, atau nol **ditolak dengan exit code non-nol**
 — bukan diperlakukan sebagai "semua yang di sampah sudah kedaluwarsa", karena
 penghapusan di sana permanen.
 
-Jadwal bawaan (butuh `php artisan schedule:work` atau cron):
-
-| Tugas                     | Frekuensi       |
-| ------------------------- | --------------- |
-| `luncur:reap-deployments` | setiap 10 menit |
-| `luncur:purge-trash`      | harian 03.30    |
-| `luncur:prune-traffic`    | harian 04.10    |
+| Tugas                      | Frekuensi       |
+| -------------------------- | --------------- |
+| `luncur:publish-scheduled` | setiap menit    |
+| `luncur:reap-deployments`  | setiap 10 menit |
+| `luncur:purge-trash`       | harian 03.30    |
+| `luncur:prune-traffic`     | harian 04.10    |
 
 `luncur:prune-traffic` menerima `--days=` dengan aturan yang sama seperti
 `luncur:purge-trash`: override kosong, bukan angka, atau nol ditolak dengan exit

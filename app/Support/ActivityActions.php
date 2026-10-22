@@ -44,6 +44,10 @@ final class ActivityActions
 
     public const RELEASE_REJECTED = 'release_rejected';
 
+    public const SCHEDULE_CREATED = 'schedule_created';
+
+    public const SCHEDULE_CANCELLED = 'schedule_cancelled';
+
     public const RESTORE_FILES = 'restore_files';
 
     // Sharing and access.
@@ -105,6 +109,8 @@ final class ActivityActions
         self::RELEASE_APPROVAL_REQUESTED => 'Permintaan rilis diajukan',
         self::RELEASE_APPROVED => 'Permintaan rilis disetujui',
         self::RELEASE_REJECTED => 'Permintaan rilis ditolak',
+        self::SCHEDULE_CREATED => 'Publikasi terjadwal dibuat',
+        self::SCHEDULE_CANCELLED => 'Publikasi terjadwal dibatalkan',
         self::SHARE_CREATED => 'Link pratinjau dibuat',
         self::SHARE_REVOKED => 'Link pratinjau dicabut',
         self::DOMAIN_ADDED => 'Domain ditambahkan',
