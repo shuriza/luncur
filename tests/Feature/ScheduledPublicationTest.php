@@ -12,6 +12,7 @@ use App\Services\ProjectService;
 use App\Services\ReleaseApprovalService;
 use App\Services\ScheduledPublicationService;
 use App\Services\SiteDeploymentService;
+use App\Services\StorageMaintenanceService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\File;
@@ -318,6 +319,41 @@ class ScheduledPublicationTest extends TestCase
 
         $this->assertTrue($schedule->fresh()->isPending());
         $this->assertNotSame($otherDeployment->id, $schedule->fresh()->deployment_id);
+    }
+
+    /**
+     * A pending schedule keeps its frozen revision protected from retention
+     * candidates after the project moves on to a newer working copy.
+     */
+    public function test_a_pending_schedule_keeps_its_revision_protected_from_retention_plan(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Proteksi jadwal', 'proteksi-jadwal');
+        $scheduledDeployment = app(SiteDeploymentService::class)->deployUpload(
+            $project,
+            $owner,
+            $this->htmlUpload('<h1>Akan datang</h1>'),
+        );
+
+        app(SiteDeploymentService::class)->deployUpload(
+            $project->refresh(),
+            $owner,
+            $this->htmlUpload('<h1>Ruang kerja terbaru</h1>'),
+        );
+
+        app(ScheduledPublicationService::class)->schedule(
+            $project->fresh(),
+            $owner,
+            $scheduledDeployment,
+            now()->addHour(),
+            ['routing' => 'static', 'not_found' => null, 'redirects' => []],
+        );
+
+        $plan = app(StorageMaintenanceService::class)->retentionPlan($project->fresh());
+
+        $this->assertSame([], $plan['candidates']);
+        $this->assertSame(2, $plan['protected']);
+        $this->assertSame(0, $plan['unreferenced']);
     }
 
     /**

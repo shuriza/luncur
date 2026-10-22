@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Contracts\StorageCapacity;
 use App\Models\Deployment;
 use App\Models\Project;
+use App\Models\ScheduledPublication;
 use Illuminate\Support\Facades\File;
 
 /**
@@ -12,7 +13,8 @@ use Illuminate\Support\Facades\File;
  *
  * Every method is a dry run unless explicitly asked to act, because the store
  * holds the only copy of user content. Nothing here removes a deployment that
- * is referenced by a release, is the working copy, or is pinned by a live share.
+ * is referenced by a release, is the working copy, is pinned by a live share,
+ * or is reserved by a pending scheduled publication.
  */
 class StorageMaintenanceService
 {
@@ -383,7 +385,7 @@ class StorageMaintenanceService
 
     /**
      * Deployment ids that must never be reclaimed: every release, the working
-     * copy, and any live preview share.
+     * copy, live preview shares, and pending scheduled publications.
      *
      * @return list<string>
      */
@@ -394,6 +396,10 @@ class StorageMaintenanceService
         $protectedIds = array_merge(
             $protectedIds,
             $project->previewShares()->whereNull('revoked_at')->pluck('deployment_id')->all(),
+            $project->scheduledPublications()
+                ->where('status', ScheduledPublication::STATUS_PENDING)
+                ->pluck('deployment_id')
+                ->all(),
         );
 
         return array_values(array_filter($protectedIds, fn ($id): bool => $id !== null));
