@@ -14,10 +14,10 @@ use App\Http\Controllers\ProjectDomainController;
 use App\Http\Controllers\ProjectMemberController;
 use App\Http\Controllers\ProjectPreviewShareController;
 use App\Http\Controllers\ReleaseApprovalController;
+use App\Http\Controllers\ScheduledPublicationController;
 use App\Http\Controllers\SiteController;
 use App\Http\Controllers\StorageController;
 use App\Http\Controllers\TrashController;
-use Illuminate\Support\Facades\Route;
 
 Route::inertia('/', 'welcome')->name('home');
 
@@ -119,6 +119,13 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('releases.approval.approve');
     Route::post('projects/{project}/approvals/{approval}/reject', [ReleaseApprovalController::class, 'reject'])
         ->name('releases.approval.reject');
+
+    // Publishing later carries the same ability as publishing now, so these
+    // are authorized by `publish`, not by a separate scheduling permission.
+    Route::post('projects/{project}/deployments/{deployment}/schedule', [ScheduledPublicationController::class, 'store'])
+        ->name('deployments.schedule');
+    Route::delete('projects/{project}/schedules/{schedule}', [ScheduledPublicationController::class, 'destroy'])
+        ->name('schedules.destroy');
 
     Route::post('projects/{project}/configuration', [ProjectConfigurationController::class, 'update'])
         ->name('projects.configuration');

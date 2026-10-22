@@ -66,6 +66,12 @@ class Project extends Model
         return $this->hasMany(Release::class);
     }
 
+    /** @return HasMany<ScheduledPublication, $this> */
+    public function scheduledPublications(): HasMany
+    {
+        return $this->hasMany(ScheduledPublication::class);
+    }
+
     /** @return HasMany<ProjectSlug, $this> */
     public function slugs(): HasMany
     {

@@ -780,6 +780,38 @@ dengan 23 kapan saja. Alasan: 16/17/22 murah dan langsung menaikkan kualitas;
 
 ## Status terkini
 
+Batch 1–26 selesai. **Batch 26 (scheduled publishing) selesai**: sebuah revisi
+kini dapat dijadwalkan terbit di kemudian hari, tanpa siapa pun di depan
+keyboard saat jadwalnya tiba.
+
+### Kontrak Batch 26
+
+- Revisi **dikunci saat dijadwalkan**. Menerbitkan "apa pun yang terbaru saat
+  itu" akan membuat tombol ini menjadi undian, karena ruang kerja dapat berubah
+  selagi jadwal menunggu. Pengaturan penyajian ikut tersimpan karena alasan
+  yang sama.
+- Publikasi tetap lewat `ProjectReleaseService::publish()` — corong yang sama
+  dengan dasbor, API CI, dan reconfigure. Karena itu gerbang peninjauan Batch 25
+  berlaku otomatis, tanpa salinan aturan kedua.
+- Jadwal **tidak membatalkan penangguhan operator**. `publish()` tidak
+  memeriksa penangguhan (pemanggil melakukannya lewat Gate, yang tidak dimiliki
+  scheduler), sehingga `ScheduledPublicationService` memeriksanya sendiri.
+- Terblokir ≠ gagal. Proyek yang ditangguhkan atau menunggu persetujuan membuat
+  jadwal tetap `pending` dan mencatat alasannya di `last_error`, karena kedua
+  keadaan bisa dibalik; hanya proyek/revisi yang sudah hilang yang
+  mengakhiri baris sebagai `failed`.
+- Menjadwalkan memakai ability `publish` yang sama, bukan ability baru.
+
+### Verifikasi
+
+- `ScheduledPublicationTest` menambahkan 10 kasus, termasuk: jadwal
+  menerbitkan revisi yang dipilih (bukan yang terbaru), jadwal belum waktunya
+  tidak menyala, proyek ditangguhkan menunda publikasi, gerbang peninjauan
+  tetap berlaku lalu tembus setelah disetujui, `viewer` tidak bisa
+  menjadwalkan, dan jadwal lintas proyek ditolak.
+
+## Status terkini (Batch 25)
+
 Batch 1–25 selesai. **Batch 25 (release approval) selesai**: sebuah proyek kini
 dapat mewajibkan peninjauan sebelum publikasi, tanpa mengubah perilaku proyek
 yang sudah ada.

@@ -2,6 +2,7 @@ import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import {
     ArrowLeft,
     BarChart3,
+    CalendarClock,
     Copy,
     Download,
     ExternalLink,
@@ -46,6 +47,7 @@ import {
     download as downloadDeployment,
     publish as publishDeployment,
     restore as restoreDeployment,
+    schedule as scheduleDeployment,
     store as storeDeployment,
     unpublish as unpublishDeployments,
 } from '@/routes/deployments';
@@ -76,6 +78,7 @@ import {
 } from '@/routes/projects/members';
 import { destroy as destroyShare, store as storeShare } from '@/routes/shares';
 import releases from '@/routes/releases';
+import { destroy as destroySchedule } from '@/routes/schedules';
 
 /**
  * Surface the first message of a failed Inertia visit.
@@ -129,6 +132,7 @@ type Project = {
     requiresReleaseApproval: boolean;
     canReviewReleases: boolean;
     pendingApprovals: PendingApproval[];
+    pendingSchedules: PendingSchedule[];
 };
 
 type PendingApproval = {
@@ -137,6 +141,15 @@ type PendingApproval = {
     requestedBy: string | null;
     createdAt: string;
     note: string | null;
+};
+
+type PendingSchedule = {
+    id: string;
+    deploymentId: string;
+    publishAt: string;
+    note: string | null;
+    /** Why a due schedule has not published yet. Null until it is blocked. */
+    lastError: string | null;
 };
 type SelectedFile = {
     id: number;
@@ -322,11 +335,18 @@ export default function ProjectShow({
     const pageErrors = Object.entries(errors).filter(
         ([key]) => !inlineErrorKeys.has(key),
     );
-
     const operation = useForm({
         path: '',
         content: '',
         base_version: project.lockVersion,
+    });
+    const publish = useForm<{ base_version: number; note: string }>({
+        base_version: project.lockVersion,
+        note: '',
+    });
+    const schedule = useForm<{ publish_at: string; note: string }>({
+        publish_at: '',
+        note: '',
     });
     const batch = useForm({ path: '', base_version: project.lockVersion });
     const editorSave = useForm<{
@@ -334,10 +354,6 @@ export default function ProjectShow({
         base_version: number;
     }>({ files: [], base_version: project.lockVersion });
     const revision = useForm<{ upload: File | null }>({ upload: null });
-    const publish = useForm<{ base_version: number; note: string }>({
-        base_version: project.lockVersion,
-        note: '',
-    });
     const settings = useForm({
         name: project.name,
         slug: project.slug,
@@ -579,6 +595,31 @@ export default function ProjectShow({
         publishRevision(project.workingDeploymentId, publish.data.note);
     }
 
+    /**
+     * Schedule the working revision for later.
+     *
+     * `datetime-local` needs a local, minute-precision string; sending an
+     * ISO instant would be rejected by the `Y-m-d\TH:i` rule, and the server
+     * interprets what it receives in the application timezone.
+     */
+    function scheduleWorkingRevision() {
+        if (project.workingDeploymentId === null) return;
+
+        schedule.post(
+            scheduleDeployment.url([project.id, project.workingDeploymentId]),
+            { preserveScroll: true },
+        );
+    }
+
+    function cancelSchedule(id: string) {
+        router.delete(
+            destroySchedule.url({ project: project.id, schedule: id }),
+            {
+                preserveScroll: true,
+                onError: notifyFailure,
+            },
+        );
+    }
     function restoreRevision(revisionToRestore: Revision) {
         router.post(
             restoreDeployment.url([project.id, revisionToRestore.id]),
@@ -1139,6 +1180,113 @@ export default function ProjectShow({
                                     </p>
                                 )}
                             </div>
+
+                            {project.canPublish && (
+                                <div className="luncur-card space-y-3 rounded-2xl p-4">
+                                    <h2 className="flex items-center gap-2 text-sm font-bold">
+                                        <CalendarClock className="size-4 text-blue-600" />
+                                        Publikasi terjadwal
+                                    </h2>
+                                    <p className="text-muted-foreground text-xs">
+                                        Revisi kerja dipublikasikan otomatis
+                                        pada waktu yang dipilih. Revisi dikunci
+                                        saat dijadwalkan, jadi perubahan
+                                        setelahnya tidak ikut terbit.
+                                    </p>
+                                    <label className="block space-y-1">
+                                        <span className="text-xs font-semibold">
+                                            Waktu publikasi
+                                        </span>
+                                        <input
+                                            type="datetime-local"
+                                            value={schedule.data.publish_at}
+                                            onChange={(event) =>
+                                                schedule.setData(
+                                                    'publish_at',
+                                                    event.target.value,
+                                                )
+                                            }
+                                            className="w-full rounded-lg border px-2 py-1.5 text-xs"
+                                        />
+                                        {schedule.errors.publish_at && (
+                                            <span className="block text-[11px] text-red-600">
+                                                {schedule.errors.publish_at}
+                                            </span>
+                                        )}
+                                    </label>
+                                    <button
+                                        type="button"
+                                        disabled={
+                                            schedule.processing ||
+                                            schedule.data.publish_at === '' ||
+                                            project.workingDeploymentId === null
+                                        }
+                                        onClick={scheduleWorkingRevision}
+                                        className="w-full rounded-xl border border-blue-300 bg-blue-50 px-4 py-2 text-xs font-bold text-blue-700 disabled:opacity-50"
+                                    >
+                                        {schedule.processing
+                                            ? 'Menjadwalkan…'
+                                            : 'Jadwalkan revisi kerja'}
+                                    </button>
+
+                                    {project.pendingSchedules.length > 0 && (
+                                        <ul className="space-y-2">
+                                            {project.pendingSchedules.map(
+                                                (item) => (
+                                                    <li
+                                                        key={item.id}
+                                                        className="space-y-1 rounded-xl border p-3"
+                                                    >
+                                                        <p className="text-xs">
+                                                            <span className="font-semibold">
+                                                                {new Date(
+                                                                    item.publishAt,
+                                                                ).toLocaleString(
+                                                                    'id-ID',
+                                                                )}
+                                                            </span>{' '}
+                                                            <span className="text-muted-foreground font-mono text-[10px]">
+                                                                {item.deploymentId.slice(
+                                                                    0,
+                                                                    12,
+                                                                )}
+                                                            </span>
+                                                        </p>
+                                                        {item.note && (
+                                                            <p className="text-muted-foreground text-[11px]">
+                                                                {item.note}
+                                                            </p>
+                                                        )}
+                                                        {/*
+                                                         * A due schedule that
+                                                         * could not publish is
+                                                         * otherwise invisible,
+                                                         * and the owner would
+                                                         * believe it happened.
+                                                         */}
+                                                        {item.lastError && (
+                                                            <p className="text-[11px] text-amber-700">
+                                                                {item.lastError}
+                                                            </p>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                cancelSchedule(
+                                                                    item.id,
+                                                                )
+                                                            }
+                                                            className="rounded-lg border px-3 py-1.5 text-[11px] font-semibold"
+                                                        >
+                                                            Batalkan
+                                                        </button>
+                                                    </li>
+                                                ),
+                                            )}
+                                        </ul>
+                                    )}
+                                </div>
+                            )}
 
                             <div className="luncur-card space-y-3 rounded-2xl p-4">
                                 <h2 className="text-sm font-bold">
