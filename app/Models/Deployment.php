@@ -93,4 +93,10 @@ class Deployment extends Model
     {
         return $this->hasMany(DeploymentFile::class);
     }
+
+    /** @return HasMany<DeploymentWebhookDelivery, $this> */
+    public function webhookDeliveries(): HasMany
+    {
+        return $this->hasMany(DeploymentWebhookDelivery::class);
+    }
 }

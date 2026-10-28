@@ -72,6 +72,12 @@ class Project extends Model
         return $this->hasMany(ScheduledPublication::class);
     }
 
+    /** @return HasMany<DeploymentWebhookDelivery, $this> */
+    public function webhookDeliveries(): HasMany
+    {
+        return $this->hasMany(DeploymentWebhookDelivery::class);
+    }
+
     /** @return HasMany<ProjectSlug, $this> */
     public function slugs(): HasMany
     {

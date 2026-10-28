@@ -780,6 +780,38 @@ dengan 23 kapan saja. Alasan: 16/17/22 murah dan langsung menaikkan kualitas;
 
 ## Status terkini
 
+Batch 1–27 selesai. **Batch 27 — riwayat webhook deployment** menambahkan
+status pengiriman yang dapat diperiksa dan dikirim ulang dari pengaturan proyek.
+
+### Kontrak Batch 27
+
+- `DeploymentWebhookDelivery` menyimpan satu event per proyek/revisi/status;
+  dispatch berulang tidak membuat job kedua untuk event yang masih tersimpan.
+- Riwayat manager-only menampilkan 15 event terbaru. Retensi menyimpan hingga
+  100 event selesai per proyek, tanpa menghapus pekerjaan `pending`.
+- Retry manual hanya untuk `failed`, dengan klaim atomik dan scoped binding.
+  `pending`/`delivered`, viewer, dan delivery milik proyek lain ditolak.
+- Maksimal 3 percobaan per siklus; kode HTTP dan kegagalan koneksi tercatat.
+  Callback gagal tidak menggagalkan revisi. Pesan jaringan tidak membocorkan
+  credential URL ke riwayat, log job, atau UI.
+- ID pengiriman stabil dan HMAC memungkinkan konsumen menolak duplikat;
+  pengiriman tetap at-least-once, bukan exactly-once. Job membaca konfigurasi
+  webhook terkini dan menghormati penonaktifan webhook sebelum pengiriman.
+- Cutover memerlukan drain job lama, migrasi tabel, dan restart worker;
+  tidak ada dukungan payload job lama melalui alias/shim.
+
+### Verifikasi Batch 27
+
+- `DeploymentWebhookTest`: retry stale/dobel, otorisasi, isolasi proyek,
+  signature dan ID stabil, HTTP/koneksi gagal, webhook dinonaktifkan,
+  revalidasi target, serta retensi yang mempertahankan `pending`.
+- Smoke browser dengan DB terpisah dan receiver HTTP lokal: `503` tampil di UI,
+  retry menjadi `pending`, worker mengirim `200`, refresh menampilkan
+  `delivered`; kedua HMAC valid dengan ID sama. Mobile 390 px tanpa overflow,
+  empty state tersedia, viewer tidak mendapat kontrol/riwayat.
+
+## Status terkini (Batch 26)
+
 Batch 1–26 selesai. **Batch 26 (scheduled publishing) selesai**: sebuah revisi
 kini dapat dijadwalkan terbit di kemudian hari, tanpa siapa pun di depan
 keyboard saat jadwalnya tiba.
@@ -801,10 +833,12 @@ keyboard saat jadwalnya tiba.
   keadaan bisa dibalik; hanya proyek/revisi yang sudah hilang yang
   mengakhiri baris sebagai `failed`.
 - Menjadwalkan memakai ability `publish` yang sama, bukan ability baru.
+- Revisi milik jadwal `pending` masuk kontrak proteksi retensi walaupun bukan
+  lagi ruang kerja terbaru; regresinya tercakup di `ScheduledPublicationTest`.
 
 ### Verifikasi
 
-- `ScheduledPublicationTest` menambahkan 10 kasus, termasuk: jadwal
+- `ScheduledPublicationTest` mencakup 11 kasus, termasuk: jadwal
   menerbitkan revisi yang dipilih (bukan yang terbaru), jadwal belum waktunya
   tidak menyala, proyek ditangguhkan menunda publikasi, gerbang peninjauan
   tetap berlaku lalu tembus setelah disetujui, `viewer` tidak bisa

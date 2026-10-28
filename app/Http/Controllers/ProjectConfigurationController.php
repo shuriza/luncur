@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\DeploymentWebhookDelivery;
 use App\Models\Project;
 use App\Services\DeploymentWebhookService;
 use App\Services\ProjectReleaseService;
@@ -18,7 +19,10 @@ use Illuminate\Support\Facades\Gate;
  */
 class ProjectConfigurationController extends Controller
 {
-    public function __construct(private ProjectReleaseService $releases) {}
+    public function __construct(
+        private ProjectReleaseService $releases,
+        private DeploymentWebhookService $webhooks,
+    ) {}
 
     public function update(Request $request, Project $project): RedirectResponse
     {
@@ -53,7 +57,7 @@ class ProjectConfigurationController extends Controller
             'webhook_url' => ['nullable', 'string', 'max:2048'],
         ]);
 
-        app(DeploymentWebhookService::class)->register($project, $validated['webhook_url'] ?? null);
+        $this->webhooks->register($project, $validated['webhook_url'] ?? null);
 
         return back()->with('success', 'URL webhook disimpan.');
     }
@@ -62,8 +66,24 @@ class ProjectConfigurationController extends Controller
     {
         Gate::authorize('manageSettings', $project);
 
-        $secret = app(DeploymentWebhookService::class)->rotateSecret($project);
+        $secret = $this->webhooks->rotateSecret($project);
 
         return back()->with('webhook_secret', $secret)->with('success', 'Secret webhook diperbarui.');
+    }
+
+    /**
+     * Send a delivery that has not succeeded again.
+     *
+     * The route is scope-bound, so a delivery from another project never
+     * resolves here; that is a routing guarantee and not a substitute for the
+     * ability check, which still runs.
+     */
+    public function retryWebhookDelivery(Project $project, DeploymentWebhookDelivery $webhookDelivery): RedirectResponse
+    {
+        Gate::authorize('manageSettings', $project);
+
+        $this->webhooks->retry($webhookDelivery);
+
+        return back()->with('success', 'Pengiriman webhook diantrekan ulang.');
     }
 }

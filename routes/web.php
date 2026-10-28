@@ -133,6 +133,12 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('projects.webhook');
     Route::post('projects/{project}/webhook/rotate', [ProjectConfigurationController::class, 'rotateWebhookSecret'])
         ->name('projects.webhook.rotate');
+    // A retry uses the project's current callback and the same settings ability.
+    Route::post('projects/{project}/webhook/deliveries/{webhookDelivery}/retry', [ProjectConfigurationController::class, 'retryWebhookDelivery'])
+        ->scopeBindings()
+        ->middleware('throttle:10,1')
+        ->name('projects.webhook.deliveries.retry');
+
     Route::get('projects/{project}/deployments/{deployment}/download', [DeploymentController::class, 'download'])
         ->name('deployments.download');
     Route::get('projects/{project}/deployments/{deployment}/backup', [ProjectBackupController::class, 'download'])
