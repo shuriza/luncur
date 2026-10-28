@@ -7,6 +7,7 @@ use App\Http\Requests\UpdateProjectRequest;
 use App\Models\ActivityEvent;
 use App\Models\Deployment;
 use App\Models\DeploymentFile;
+use App\Models\DeploymentWebhookDelivery;
 use App\Models\Project;
 use App\Models\ProjectInvitation;
 use App\Models\ProjectMember;
@@ -16,6 +17,7 @@ use App\Models\ScheduledPublication;
 use App\Services\AccountPlanService;
 use App\Services\ContentStore;
 use App\Services\DeploymentCommitter;
+use App\Services\DeploymentWebhookService;
 use App\Services\ProjectService;
 use App\Services\ProjectTrafficService;
 use App\Services\ReleaseApprovalService;
@@ -36,6 +38,7 @@ class ProjectController extends Controller
         private ProjectService $projects,
         private SiteReadinessService $readiness,
         private ProjectTrafficService $traffic,
+        private DeploymentWebhookService $webhooks,
     ) {}
 
     public function store(StoreProjectRequest $request): RedirectResponse
@@ -141,6 +144,14 @@ class ProjectController extends Controller
                  */
                 'webhookUrl' => Gate::allows('manageSettings', $project) ? $project->webhook_url : null,
                 'hasWebhookSecret' => Gate::allows('manageSettings', $project) && $project->webhook_secret !== null,
+                /*
+                 * Delivery history is part of the same integration as the
+                 * callback URL — it names the endpoint and the status the
+                 * consumer answered — so it is gated by the same ability
+                 * instead of being readable by every member who can open the
+                 * project.
+                 */
+                'webhookDeliveries' => $this->webhookDeliveries($project),
             ],
             'team' => [
                 'members' => $project->members()->with('user:id,name,email')->orderBy('created_at')->get()->map(fn (ProjectMember $member): array => [
@@ -379,6 +390,32 @@ class ProjectController extends Controller
             'configuration' => $release->configuration,
             'publishedAt' => $release->created_at?->toIso8601String(),
         ];
+    }
+
+    /**
+     * Integration diagnostics are visible only to settings managers.
+     *
+     * @return list<array{id: string, event: string, status: string, attempts: int, responseStatus: int|null, lastError: string|null, deploymentId: string, deploymentStatus: string|null, createdAt: string|null, lastAttemptAt: string|null, deliveredAt: string|null}>
+     */
+    private function webhookDeliveries(Project $project): array
+    {
+        if (! Gate::allows('manageSettings', $project)) {
+            return [];
+        }
+
+        return array_map(fn (DeploymentWebhookDelivery $delivery): array => [
+            'id' => $delivery->id,
+            'event' => $delivery->event,
+            'status' => $delivery->status,
+            'attempts' => $delivery->attempts,
+            'responseStatus' => $delivery->response_status,
+            'lastError' => $delivery->last_error,
+            'deploymentId' => $delivery->deployment_id,
+            'deploymentStatus' => $delivery->deployment?->status,
+            'createdAt' => $delivery->created_at?->toIso8601String(),
+            'lastAttemptAt' => $delivery->last_attempt_at?->toIso8601String(),
+            'deliveredAt' => $delivery->delivered_at?->toIso8601String(),
+        ], $this->webhooks->recentFor($project));
     }
 
     /**

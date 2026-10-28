@@ -4,8 +4,11 @@ namespace App\Services;
 
 use App\Jobs\SendDeploymentWebhook;
 use App\Models\Deployment;
+use App\Models\DeploymentWebhookDelivery;
 use App\Models\Project;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 /**
  * Registration and dispatch of outbound deployment webhooks.
@@ -17,6 +20,9 @@ use Illuminate\Validation\ValidationException;
 class DeploymentWebhookService
 {
     public const ALLOWED_SCHEMES = ['http', 'https'];
+
+    /** Completed deliveries retained per project; in-flight rows are never pruned. */
+    public const HISTORY_LIMIT = 100;
 
     /**
      * @param  (callable(string): list<string>)|null  $resolver  Overrides DNS
@@ -55,18 +61,150 @@ class DeploymentWebhookService
         return $secret;
     }
 
-    public function dispatch(Deployment $deployment): void
+    /**
+     * Reserve a delivery row for a finished revision and hand it to the queue.
+     *
+     * The row is written before the job is dispatched, so a project has a
+     * visible record the moment a delivery is due and a worker that never runs
+     * leaves a `pending` row rather than silence. One row per (project,
+     * revision, event) is the idempotency key: a second dispatch of the same
+     * event reuses the existing row instead of creating a duplicate, and a
+     * delivery that already succeeded is never sent again.
+     *
+     * A project with no callback URL gets no row at all. The webhook is opt-in,
+     * and filling the history of every project with "not configured" would hide
+     * the failures of the projects that did configure one.
+     */
+    public function dispatch(Deployment $deployment): ?DeploymentWebhookDelivery
     {
         // Read the project fresh rather than through the deployment's cached
         // relation: the callback URL may have been set after that relation was
         // loaded, and a stale empty value would silently skip the delivery.
         $project = Project::find($deployment->project_id);
 
-        if (! $project instanceof Project || (string) $project->webhook_url === '') {
-            return;
+        if (! $project instanceof Project) {
+            return null;
         }
 
-        SendDeploymentWebhook::dispatch($deployment->id);
+        $url = (string) $project->webhook_url;
+
+        if ($url === '') {
+            return null;
+        }
+
+        $delivery = DeploymentWebhookDelivery::query()->createOrFirst(
+            [
+                'project_id' => $project->id,
+                'deployment_id' => $deployment->id,
+                'event' => 'deployment.'.$deployment->status,
+            ],
+            ['status' => DeploymentWebhookDelivery::STATUS_PENDING],
+        );
+
+        if (! $delivery->wasRecentlyCreated) {
+            return $delivery;
+        }
+
+        $this->enqueue($delivery);
+        $this->pruneHistory($project);
+
+        return $delivery;
+    }
+
+    /**
+     * Queue one more attempt at a delivery that has reached a terminal failure.
+     *
+     * Pending deliveries are still owned by the queue; allowing a manual retry
+     * while one is in flight would create two outbound requests for one event.
+     */
+    public function retry(DeploymentWebhookDelivery $delivery): DeploymentWebhookDelivery
+    {
+        $project = $delivery->project()->first();
+        if (! $project instanceof Project || ! $project->webhook_url || ! $project->webhook_secret) {
+            throw ValidationException::withMessages([
+                'webhook_url' => 'Atur URL dan secret webhook sebelum mengirim ulang.',
+            ]);
+        }
+
+        $claimed = $project->webhookDeliveries()
+            ->whereKey($delivery->id)
+            ->where('status', DeploymentWebhookDelivery::STATUS_FAILED)
+            ->update([
+                'status' => DeploymentWebhookDelivery::STATUS_PENDING,
+                'attempts' => 0,
+                'response_status' => null,
+                'last_error' => null,
+                'last_attempt_at' => null,
+                'delivered_at' => null,
+            ]);
+
+        if ($claimed !== 1) {
+            throw ValidationException::withMessages([
+                'delivery' => 'Hanya pengiriman yang gagal yang dapat dikirim ulang.',
+            ]);
+        }
+
+        $delivery->refresh();
+        $this->enqueue($delivery);
+
+        return $delivery;
+    }
+
+    /** A queue or sync-consumer failure must never undo a finished revision. */
+    private function enqueue(DeploymentWebhookDelivery $delivery): void
+    {
+        try {
+            SendDeploymentWebhook::dispatch($delivery->id);
+        } catch (Throwable) {
+            DeploymentWebhookDelivery::query()
+                ->whereKey($delivery->id)
+                ->where('status', DeploymentWebhookDelivery::STATUS_PENDING)
+                ->update([
+                    'status' => DeploymentWebhookDelivery::STATUS_FAILED,
+                    'last_error' => 'Pengiriman webhook tidak dapat diantrekan atau diselesaikan.',
+                ]);
+
+            Log::warning('Deployment webhook dispatch failed', ['delivery' => $delivery->id]);
+        }
+    }
+
+    /**
+     * The deliveries a project can inspect, newest first.
+     *
+     * @return list<DeploymentWebhookDelivery>
+     */
+    public function recentFor(Project $project, int $limit = 15): array
+    {
+        return array_values($project->webhookDeliveries()
+            ->with('deployment:id,status,original_name')
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->limit(max(1, $limit))
+            ->get()
+            ->all());
+    }
+
+    /**
+     * Keep the newest completed rows without deleting work still owned by the queue.
+     *
+     * @return int number of rows removed
+     */
+    public function pruneHistory(Project $project): int
+    {
+        $completed = $project->webhookDeliveries()
+            ->whereIn('status', [DeploymentWebhookDelivery::STATUS_DELIVERED, DeploymentWebhookDelivery::STATUS_FAILED]);
+
+        $removed = 0;
+        while (($expired = (clone $completed)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->skip(self::HISTORY_LIMIT)
+            ->take(500)
+            ->pluck('id'))->isNotEmpty()) {
+            $removed += (clone $completed)->whereKey($expired)->delete();
+        }
+
+        return $removed;
     }
 
     /**

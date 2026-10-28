@@ -226,6 +226,8 @@ terbit. Penjadwalan memakai hak `publish` yang sama, dan gerbang peninjauan
 tetap berlaku: jadwal menunggu sampai disetujui. Bila proyek ditangguhkan saat
 jadwal tiba, publikasi ditunda dan alasannya tampil di panel, bukan dibatalkan.
 Jadwal dijalankan `luncur:publish-scheduled`, yang butuh scheduler aktif.
+Selama jadwal masih `pending`, revisinya tetap termasuk snapshot yang dilindungi
+dari retensi meskipun ruang kerja sudah menunjuk revisi yang lebih baru.
 
 Revisi lama dapat dibandingkan dengan rilis aktif dan dipulihkan seluruhnya
 atau hanya file yang Anda centang.
@@ -387,16 +389,19 @@ pula dijalankan ulang diam-diam.
 ### Webhook keluar (alternatif polling)
 
 Selain polling, sebuah proyek dapat mendaftarkan **URL callback** di
-**Pengaturan proyek → Webhook deployment**. Saat sebuah revisi selesai
-dipublikasikan atau gagal, Luncur mengirim `POST` ke URL itu:
+**Pengaturan proyek → Webhook deployment**. Saat revisi selesai **disiapkan**
+(`ready`) atau gagal (`failed`), Luncur mengirim `POST`; event ini bukan bukti
+bahwa revisi sudah dipublikasikan ke URL publik.
 
 ```http
 POST /hooks/luncur HTTP/1.1
 Content-Type: application/json
 X-Luncur-Event: deployment.ready
+X-Luncur-Delivery: <delivery-id>
 X-Luncur-Signature: sha256=<hmac>
 
-{"event":"deployment.ready","project":{"id":"…","slug":"…","name":"…"},
+{"event":"deployment.ready","delivery":{"id":"…","attempt":1},
+ "project":{"id":"…","slug":"…","name":"…"},
  "deployment":{"id":"…","status":"ready","source":"upload","file_count":12,
  "total_size":204800,"failure_reason":null,"published_at":"…"},
  "occurred_at":"…"}
@@ -411,12 +416,45 @@ expected=$(printf '%s' "$RAW_BODY" | openssl dgst -sha256 -hmac "$LUNCUR_WEBHOOK
 [ "sha256=$expected" = "$HTTP_X_LUNCUR_SIGNATURE" ] || exit 1
 ```
 
-Pengiriman berjalan di antrean, sehingga konsumen yang lambat tidak menunda
-deployment; kegagalan pengiriman **tidak** mengubah status revisi. Secret
-ditampilkan sekali saat dibuat dan dapat dibuat ulang dari UI. Untuk keamanan,
-URL ditolak bila bukan `http`/`https` atau bila mengarah ke alamat internal,
-loopback, atau link-local — diperiksa saat didaftarkan **dan** diperiksa ulang
-saat dikirim, karena DNS dapat berubah di antara keduanya.
+Jalankan worker dengan koneksi antrean persisten, misalnya `database`, agar
+callback tidak menahan request deployment. Respons non-2xx dan kegagalan koneksi
+dicoba paling banyak **3 kali**, dengan jeda 10 lalu 60 detik. Redirect tidak
+diikuti. Kegagalan callback **tidak** mengubah status revisi, termasuk bila
+instalasi memakai driver `sync`.
+
+**Riwayat dan kirim ulang.** Pemilik/admin melihat 15 event terbaru di bawah
+pengaturan webhook: ID pengiriman, revisi, status, jumlah percobaan, kode HTTP,
+waktu percobaan terakhir, dan alasan kegagalan yang tidak memuat URL/credential
+dari exception jaringan. Gunakan **Perbarui riwayat** untuk mengambil status
+worker terbaru. Riwayat dimulai setelah fitur ini dipasang; event lama tidak
+diisi ulang. Hingga 100 event selesai (`delivered`/`failed`) disimpan per proyek;
+baris `pending` tidak dihapus oleh retensi. Penghapusan permanen proyek atau
+revisi menghapus riwayat terkait.
+
+**Kirim ulang** hanya berlaku untuk `failed`, bukan `pending` atau `delivered`.
+Satu klik mengantrekan siklus maksimal 3 percobaan baru; hitungan percobaan
+dimulai ulang. Klaim atomik mencegah dua klik atau halaman kedaluwarsa
+mengantrekan dua siklus. Endpoint memakai hak `manageSettings`, scoped binding,
+dan batas 10 request/menit. Viewer/editor tidak menerima riwayat atau kontrol
+webhook.
+
+`X-Luncur-Delivery` dan `delivery.id` tetap sama pada retry otomatis maupun manual
+selama event masih disimpan. Konsumen harus memverifikasi HMAC lalu menyimpan ID
+itu secara atomik dengan efek event untuk mengabaikan duplikat. Pengiriman bukan
+jaminan exactly-once: worker bisa berhenti setelah konsumen menerima event tetapi
+sebelum Luncur mencatat sukses. `occurred_at` adalah waktu event dicatat, bukan
+waktu retry.
+
+Job selalu memakai **URL dan secret proyek saat dijalankan**. Menonaktifkan
+webhook menghentikan pengiriman yang masih mengantre; URL/secret baru berlaku
+pada retry berikutnya. Gunakan **Buat ulang secret** untuk memperoleh secret
+yang ditampilkan sekali. URL wajib `http`/`https`, tidak boleh menuju alamat
+internal, loopback, atau link-local; diperiksa saat didaftarkan dan saat dikirim.
+
+Untuk cutover Batch 27, hentikan enqueue sementara dan habiskan job webhook
+versi lama sebelum mengganti kode: payload job sekarang membawa `deliveryId`,
+bukan `deploymentId`. Jalankan `php artisan migrate --force`, lalu restart
+worker dengan `php artisan queue:restart`. Tidak ada shim payload job lama.
 
 ---
 
@@ -643,8 +681,8 @@ milik akun tertentu.
 Snapshot tidak lengkap dan baris tanpa direktori adalah kehilangan data nyata
 (berkasnya hilang dari disk), bukan ruang sisa, dan ditandai berbeda dari
 kategori lain. Pembersihan hanya menyentuh artefak yang terbukti tidak dirujuk
-dan lebih tua dari satu jam; snapshot yang dirujuk rilis, ruang kerja, atau
-tautan aktif tidak pernah dihapus. Retensi bersifat otomatis untuk sampah:
+dan lebih tua dari satu jam; snapshot yang dirujuk rilis, ruang kerja, tautan
+aktif, atau jadwal publikasi `pending` tetap dilindungi. Retensi otomatis untuk sampah:
 `luncur:purge-trash` membebaskan berkas proyek di sampah setelah jendela
 retensi.
 

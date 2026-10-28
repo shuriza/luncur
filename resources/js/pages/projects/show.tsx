@@ -69,6 +69,7 @@ import {
     webhook as projectWebhook,
 } from '@/routes/projects';
 import { rotate as rotateWebhook } from '@/routes/projects/webhook';
+import { retry as webhookRetry } from '@/routes/projects/webhook/deliveries';
 import { download as downloadAnalytics } from '@/routes/projects/analytics';
 import { configuration as projectConfiguration } from '@/routes/projects';
 import {
@@ -127,10 +128,13 @@ type Project = {
     canUpdate: boolean;
     canPublish: boolean;
     isOwner: boolean;
+    canManageSettings: boolean;
     webhookUrl: string | null;
     hasWebhookSecret: boolean;
     requiresReleaseApproval: boolean;
     canReviewReleases: boolean;
+    /** Recent outbound webhook attempts; empty for a member who cannot manage settings. */
+    webhookDeliveries: WebhookDelivery[];
     pendingApprovals: PendingApproval[];
     pendingSchedules: PendingSchedule[];
 };
@@ -148,9 +152,23 @@ type PendingSchedule = {
     deploymentId: string;
     publishAt: string;
     note: string | null;
-    /** Why a due schedule has not published yet. Null until it is blocked. */
     lastError: string | null;
 };
+
+type WebhookDelivery = {
+    id: string;
+    event: string;
+    status: 'pending' | 'delivered' | 'failed';
+    attempts: number;
+    responseStatus: number | null;
+    lastError: string | null;
+    deploymentId: string;
+    deploymentStatus: string | null;
+    createdAt: string | null;
+    lastAttemptAt: string | null;
+    deliveredAt: string | null;
+};
+
 type SelectedFile = {
     id: number;
     path: string;
@@ -288,6 +306,10 @@ export default function ProjectShow({
     // The access panel fires its requests directly, so it needs its own busy
     // signal: `useForm` is only created for the forms on this page.
     const [busy, setBusy] = useState(false);
+    const [retryingDeliveryId, setRetryingDeliveryId] = useState<string | null>(
+        null,
+    );
+    const [refreshingWebhooks, setRefreshingWebhooks] = useState(false);
     const revisionInput = useRef<HTMLInputElement>(null);
     const assetInput = useRef<HTMLInputElement>(null);
 
@@ -680,6 +702,33 @@ export default function ProjectShow({
                 { preserveScroll: true, onError: notifyFailure },
             );
         }
+    }
+
+    function retryWebhookDelivery(deliveryId: string) {
+        const delivery = project.webhookDeliveries.find(
+            (item) => item.id === deliveryId,
+        );
+        if (
+            !project.canManageSettings ||
+            !project.webhookUrl ||
+            !project.hasWebhookSecret ||
+            delivery?.status !== 'failed' ||
+            retryingDeliveryId !== null
+        )
+            return;
+        setRetryingDeliveryId(deliveryId);
+        router.post(
+            webhookRetry.url({
+                project: project.id,
+                webhookDelivery: deliveryId,
+            }),
+            {},
+            {
+                preserveScroll: true,
+                onError: notifyFailure,
+                onFinish: () => setRetryingDeliveryId(null),
+            },
+        );
     }
 
     async function copyUrl() {
@@ -2306,86 +2355,223 @@ export default function ProjectShow({
                                 </section>
                             )}
 
-                        <form
-                            onSubmit={saveWebhook}
-                            className="luncur-card space-y-4 rounded-2xl p-5 xl:col-span-2"
-                        >
-                            <h2 className="text-sm font-bold">
-                                Webhook deployment
-                            </h2>
-                            <p className="text-muted-foreground text-xs leading-relaxed">
-                                Luncur mengirim POST bertanda tangan ke URL ini
-                                saat sebuah revisi selesai dipublikasikan atau
-                                gagal. Isi body ditandatangani dengan
-                                HMAC-SHA256 pada header{' '}
-                                <span className="font-mono">
-                                    X-Luncur-Signature
-                                </span>{' '}
-                                (<span className="font-mono">sha256=…</span>).
-                                Gunakan ini sebagai alternatif polling di
-                                pipeline CI. Kosongkan untuk mematikan.
-                            </p>
-                            <div>
-                                <label
-                                    htmlFor="webhook-url"
-                                    className="mb-1.5 block text-xs font-semibold"
-                                >
-                                    URL callback
-                                </label>
-                                <input
-                                    id="webhook-url"
-                                    value={webhook.data.webhook_url}
-                                    onChange={(event) =>
-                                        webhook.setData(
-                                            'webhook_url',
-                                            event.target.value,
-                                        )
-                                    }
-                                    placeholder="https://ci.example.test/hooks/luncur"
-                                    autoCapitalize="none"
-                                    spellCheck={false}
-                                    className="w-full rounded-lg border px-3 py-2 font-mono text-sm"
-                                />
-                                <p className="text-muted-foreground mt-1 text-[10px]">
-                                    Harus http atau https, dan tidak boleh
-                                    mengarah ke alamat internal atau lokal.
+                        {project.canManageSettings && (
+                            <form
+                                onSubmit={saveWebhook}
+                                className="luncur-card space-y-4 rounded-2xl p-5 xl:col-span-2"
+                            >
+                                <h2 className="text-sm font-bold">
+                                    Webhook deployment
+                                </h2>
+                                <p className="text-muted-foreground text-xs leading-relaxed">
+                                    Luncur mengirim POST bertanda tangan ke URL
+                                    ini saat revisi selesai disiapkan atau
+                                    gagal, bukan saat dipublikasikan ke publik.
+                                    Body ditandatangani dengan HMAC-SHA256 pada
+                                    header{' '}
+                                    <span className="font-mono">
+                                        X-Luncur-Signature
+                                    </span>{' '}
+                                    (<span className="font-mono">sha256=…</span>
+                                    ). Gunakan ini sebagai alternatif polling di
+                                    pipeline CI. Kosongkan untuk mematikan.
                                 </p>
-                                {webhook.errors.webhook_url && (
-                                    <p className="mt-1 text-xs text-red-600">
-                                        {webhook.errors.webhook_url}
+                                <div>
+                                    <label
+                                        htmlFor="webhook-url"
+                                        className="mb-1.5 block text-xs font-semibold"
+                                    >
+                                        URL callback
+                                    </label>
+                                    <input
+                                        id="webhook-url"
+                                        value={webhook.data.webhook_url}
+                                        onChange={(event) =>
+                                            webhook.setData(
+                                                'webhook_url',
+                                                event.target.value,
+                                            )
+                                        }
+                                        placeholder="https://ci.example.test/hooks/luncur"
+                                        autoCapitalize="none"
+                                        spellCheck={false}
+                                        className="w-full rounded-lg border px-3 py-2 font-mono text-sm"
+                                    />
+                                    <p className="text-muted-foreground mt-1 text-[10px]">
+                                        Harus http atau https, dan tidak boleh
+                                        mengarah ke alamat internal atau lokal.
                                     </p>
+                                    {webhook.errors.webhook_url && (
+                                        <p className="mt-1 text-xs text-red-600">
+                                            {webhook.errors.webhook_url}
+                                        </p>
+                                    )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                        type="submit"
+                                        disabled={webhook.processing}
+                                        className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+                                    >
+                                        Simpan webhook
+                                    </button>
+                                    {project.hasWebhookSecret && (
+                                        <button
+                                            type="button"
+                                            onClick={rotateWebhookSecret}
+                                            className="rounded-xl border px-4 py-2.5 text-sm font-semibold"
+                                        >
+                                            Buat ulang secret
+                                        </button>
+                                    )}
+                                </div>
+                                {flash.webhookSecret && (
+                                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950/40">
+                                        <p className="text-xs font-semibold">
+                                            Secret baru — salin sekarang, tidak
+                                            akan ditampilkan lagi.
+                                        </p>
+                                        <code className="mt-1 block font-mono text-xs break-all">
+                                            {flash.webhookSecret}
+                                        </code>
+                                    </div>
                                 )}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                    type="submit"
-                                    disabled={webhook.processing}
-                                    className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
-                                >
-                                    Simpan webhook
-                                </button>
-                                {project.hasWebhookSecret && (
+                            </form>
+                        )}
+
+                        {project.canManageSettings && (
+                            <section
+                                className="luncur-card min-w-0 space-y-3 rounded-2xl p-5 xl:col-span-2"
+                                aria-busy={refreshingWebhooks}
+                            >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h2 className="text-sm font-bold">
+                                        Riwayat pengiriman webhook
+                                    </h2>
                                     <button
                                         type="button"
-                                        onClick={rotateWebhookSecret}
-                                        className="rounded-xl border px-4 py-2.5 text-sm font-semibold"
+                                        disabled={
+                                            refreshingWebhooks ||
+                                            retryingDeliveryId !== null
+                                        }
+                                        onClick={() => {
+                                            setRefreshingWebhooks(true);
+                                            router.reload({
+                                                only: ['project'],
+                                                onError: notifyFailure,
+                                                onFinish: () =>
+                                                    setRefreshingWebhooks(
+                                                        false,
+                                                    ),
+                                            });
+                                        }}
+                                        className="rounded-lg border px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
                                     >
-                                        Buat ulang secret
+                                        {refreshingWebhooks
+                                            ? 'Memuat…'
+                                            : 'Perbarui riwayat'}
                                     </button>
-                                )}
-                            </div>
-                            {flash.webhookSecret && (
-                                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950/40">
-                                    <p className="text-xs font-semibold">
-                                        Secret baru — salin sekarang, tidak akan
-                                        ditampilkan lagi.
-                                    </p>
-                                    <code className="mt-1 block font-mono text-xs break-all">
-                                        {flash.webhookSecret}
-                                    </code>
                                 </div>
-                            )}
-                        </form>
+                                <p className="text-muted-foreground text-xs leading-relaxed">
+                                    Menampilkan 15 event terbaru. Hingga 100
+                                    pengiriman selesai disimpan; pengiriman yang
+                                    masih menunggu tidak dibersihkan. Kirim
+                                    ulang hanya untuk kegagalan yang sudah
+                                    berhenti dicoba otomatis. ID{' '}
+                                    <span className="font-mono">
+                                        X-Luncur-Delivery
+                                    </span>{' '}
+                                    tetap sama agar konsumen dapat menolak
+                                    duplikat.
+                                </p>
+                                {project.webhookDeliveries.length === 0 && (
+                                    <p className="text-muted-foreground rounded-xl border border-dashed p-4 text-sm">
+                                        Belum ada pengiriman webhook. Setelah
+                                        URL disimpan, revisi berikutnya yang
+                                        selesai disiapkan atau gagal akan muncul
+                                        di sini.
+                                    </p>
+                                )}
+                                <ul className="space-y-2">
+                                    {project.webhookDeliveries.map(
+                                        (delivery) => (
+                                            <li
+                                                key={delivery.id}
+                                                className="space-y-1 rounded-xl border p-3 text-xs"
+                                            >
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <span className="font-mono font-semibold">
+                                                        {delivery.event}
+                                                    </span>
+                                                    <span className="text-muted-foreground">
+                                                        {delivery.status ===
+                                                        'delivered'
+                                                            ? 'Terkirim'
+                                                            : delivery.status ===
+                                                                'failed'
+                                                              ? 'Gagal'
+                                                              : 'Menunggu'}
+                                                        {delivery.responseStatus !==
+                                                        null
+                                                            ? ` · ${delivery.responseStatus}`
+                                                            : ''}
+                                                        {` · ${delivery.attempts} percobaan`}
+                                                    </span>
+                                                </div>
+                                                <p className="text-muted-foreground break-all">
+                                                    Revisi{' '}
+                                                    <span className="font-mono">
+                                                        {delivery.deploymentId}
+                                                    </span>
+                                                </p>
+                                                <p className="text-muted-foreground break-all">
+                                                    ID pengiriman{' '}
+                                                    <span className="font-mono">
+                                                        {delivery.id}
+                                                    </span>
+                                                </p>
+                                                <p className="text-muted-foreground">
+                                                    {delivery.lastAttemptAt
+                                                        ? `Percobaan terakhir: ${new Date(delivery.lastAttemptAt).toLocaleString('id-ID')}`
+                                                        : delivery.createdAt
+                                                          ? `Diantrekan: ${new Date(delivery.createdAt).toLocaleString('id-ID')}`
+                                                          : 'Belum dicoba'}
+                                                </p>
+                                                {delivery.lastError && (
+                                                    <p className="break-words text-red-600 dark:text-red-400">
+                                                        {delivery.lastError}
+                                                    </p>
+                                                )}
+                                                {delivery.status ===
+                                                    'failed' && (
+                                                    <button
+                                                        type="button"
+                                                        disabled={
+                                                            retryingDeliveryId !==
+                                                                null ||
+                                                            !project.webhookUrl ||
+                                                            !project.hasWebhookSecret
+                                                        }
+                                                        aria-label={`Kirim ulang pengiriman ${delivery.id}`}
+                                                        onClick={() =>
+                                                            retryWebhookDelivery(
+                                                                delivery.id,
+                                                            )
+                                                        }
+                                                        className="rounded-lg border px-3 py-1.5 text-[11px] font-bold disabled:opacity-50"
+                                                    >
+                                                        {retryingDeliveryId ===
+                                                        delivery.id
+                                                            ? 'Mengirim…'
+                                                            : 'Kirim ulang'}
+                                                    </button>
+                                                )}
+                                            </li>
+                                        ),
+                                    )}
+                                </ul>
+                            </section>
+                        )}
 
                         <div className="luncur-card space-y-3 rounded-2xl border-red-200 p-5 xl:col-span-2 dark:border-red-900">
                             <h2 className="text-sm font-bold">
