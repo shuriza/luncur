@@ -8,6 +8,7 @@ use App\Models\Project;
 use App\Models\ProjectSlug;
 use App\Models\User;
 use App\Notifications\AccountNotifier;
+use App\Support\ActivityActions;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -193,6 +194,56 @@ class ProjectService
 
             return $project->refresh();
         }));
+    }
+
+    /**
+     * Toggle the release review gate under the same optimistic-concurrency rule
+     * as the project's identity and revision pointers.
+     */
+    public function updateReleaseApproval(
+        Project $project,
+        User $actor,
+        bool $requiresApproval,
+        ?int $expectedVersion,
+    ): Project {
+        return DB::transaction(function () use ($project, $actor, $requiresApproval, $expectedVersion): Project {
+            $current = Project::query()->whereKey($project->id)->lockForUpdate()->first();
+            if (! $current instanceof Project) {
+                abort(404);
+            }
+
+            if ($expectedVersion !== null && $current->lock_version !== $expectedVersion) {
+                throw StaleProjectException::forField('base_version');
+            }
+
+            if ((bool) $current->requires_release_approval === $requiresApproval) {
+                return $current;
+            }
+
+            $updated = Project::query()
+                ->whereKey($current->id)
+                ->where('lock_version', $current->lock_version)
+                ->update([
+                    'requires_release_approval' => $requiresApproval,
+                    'lock_version' => $current->lock_version + 1,
+                ]);
+
+            if ($updated !== 1) {
+                throw StaleProjectException::forField('base_version');
+            }
+
+            ActivityEvent::create([
+                'project_id' => $current->id,
+                'actor_id' => $actor->id,
+                'action' => ActivityActions::RELEASE_APPROVAL_GATE_CHANGED,
+                'details' => [
+                    'from' => (bool) $current->requires_release_approval,
+                    'to' => $requiresApproval,
+                ],
+            ]);
+
+            return $current->refresh();
+        });
     }
 
     public function duplicate(Project $project, User $actor, string $name): Project

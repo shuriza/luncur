@@ -4,6 +4,7 @@ use App\Console\Commands\PruneTrafficCommand;
 use App\Console\Commands\PublishScheduledCommand;
 use App\Console\Commands\PurgeTrashCommand;
 use App\Console\Commands\ReapDeploymentsCommand;
+use App\Console\Commands\RequeueDeploymentWebhooksCommand;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -42,4 +43,10 @@ Schedule::command(PublishScheduledCommand::class)
 // sweep on a single-threaded scheduler.
 Schedule::command(PruneTrafficCommand::class)
     ->dailyAt('04:10')
+    ->withoutOverlapping();
+
+// A process can commit a delivery row and die before the queue dispatch. The
+// outbox remains durable, so this pass safely hands it back to a worker.
+Schedule::command(RequeueDeploymentWebhooksCommand::class)
+    ->everyFiveMinutes()
     ->withoutOverlapping();

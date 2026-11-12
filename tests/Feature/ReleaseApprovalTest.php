@@ -50,6 +50,27 @@ class ReleaseApprovalTest extends TestCase
         $this->assertNotNull($project->fresh()->published_release_id);
     }
 
+    public function test_changing_the_review_gate_advances_the_project_version_and_is_audited(): void
+    {
+        [$owner, $project] = $this->makeProject();
+        $version = $project->lock_version;
+
+        $this->actingAs($owner)
+            ->patch(route('projects.update', $project), [
+                'base_version' => $version,
+                'requires_release_approval' => true,
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        $this->assertTrue((bool) $project->fresh()->requires_release_approval);
+        $this->assertSame($version + 1, $project->fresh()->lock_version);
+        $this->assertDatabaseHas('activity_events', [
+            'project_id' => $project->id,
+            'action' => 'release_approval_gate_changed',
+        ]);
+    }
+
     /**
      * An editor who can publish cannot approve their own request, or the gate
      * is a formality.

@@ -52,6 +52,21 @@ class DeploymentApiController extends Controller
             if ($existing !== null) {
                 return response()->json($existing, 200);
             }
+
+            $existingDeployment = $model->deployments()
+                ->where('actor_id', $request->user()->id)
+                ->where('idempotency_key', $key)
+                ->first();
+
+            if ($existingDeployment instanceof Deployment) {
+                if ($existingDeployment->idempotency_fingerprint !== $fingerprint) {
+                    throw ValidationException::withMessages([
+                        'idempotency_key' => 'Kunci ini sudah dipakai untuk berkas yang berbeda.',
+                    ]);
+                }
+
+                return response()->json($this->deploymentPayload($existingDeployment), $existingDeployment->isProcessing() ? 202 : 200);
+            }
         }
 
         if (config('luncur.queue_deployments')) {
@@ -61,6 +76,8 @@ class DeploymentApiController extends Controller
                 upload: $request->file('upload'),
                 expectedVersion: $validated['base_version'] ?? null,
                 note: $validated['note'] ?? null,
+                idempotencyKey: $key,
+                idempotencyFingerprint: $fingerprint,
             );
             dispatch($job);
             $deployment = Deployment::query()->findOrFail($job->deploymentId);
@@ -72,6 +89,8 @@ class DeploymentApiController extends Controller
                     upload: $request->file('upload'),
                     expectedVersion: $validated['base_version'] ?? null,
                     note: $validated['note'] ?? null,
+                    idempotencyKey: $key,
+                    idempotencyFingerprint: $fingerprint,
                 );
             } catch (\Throwable $exception) {
                 /*
@@ -87,12 +106,7 @@ class DeploymentApiController extends Controller
             }
         }
 
-        $payload = [
-            'deployment_id' => $deployment->id,
-            'file_count' => $deployment->file_count,
-            'total_size' => $deployment->total_size,
-            'status' => $deployment->status,
-        ];
+        $payload = $this->deploymentPayload($deployment);
 
         if ($key !== null) {
             $stored = $this->record($request->user()->id, $key, 'deploy', $fingerprint, $payload, $model->id);
@@ -103,6 +117,17 @@ class DeploymentApiController extends Controller
         }
 
         return response()->json($payload, $deployment->isProcessing() ? 202 : 201);
+    }
+
+    /** @return array{deployment_id: string, file_count: int, total_size: int, status: string} */
+    private function deploymentPayload(Deployment $deployment): array
+    {
+        return [
+            'deployment_id' => $deployment->id,
+            'file_count' => $deployment->file_count,
+            'total_size' => $deployment->total_size,
+            'status' => $deployment->status,
+        ];
     }
 
     public function publish(Request $request, string $project): JsonResponse

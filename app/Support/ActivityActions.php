@@ -44,6 +44,8 @@ final class ActivityActions
 
     public const RELEASE_REJECTED = 'release_rejected';
 
+    public const RELEASE_APPROVAL_GATE_CHANGED = 'release_approval_gate_changed';
+
     public const SCHEDULE_CREATED = 'schedule_created';
 
     public const SCHEDULE_CANCELLED = 'schedule_cancelled';
@@ -109,6 +111,7 @@ final class ActivityActions
         self::RELEASE_APPROVAL_REQUESTED => 'Permintaan rilis diajukan',
         self::RELEASE_APPROVED => 'Permintaan rilis disetujui',
         self::RELEASE_REJECTED => 'Permintaan rilis ditolak',
+        self::RELEASE_APPROVAL_GATE_CHANGED => 'Gerbang peninjauan rilis diubah',
         self::SCHEDULE_CREATED => 'Publikasi terjadwal dibuat',
         self::SCHEDULE_CANCELLED => 'Publikasi terjadwal dibatalkan',
         self::SHARE_CREATED => 'Link pratinjau dibuat',

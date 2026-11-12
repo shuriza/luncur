@@ -132,6 +132,30 @@ class ProjectAnalyticsTest extends TestCase
         $this->assertSame(0, DB::table('project_traffic_days')->where('project_id', $project->id)->count());
     }
 
+    public function test_public_analytics_bounds_distinct_paths_per_day(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->publishedProject($owner);
+        $traffic = app(ProjectTrafficService::class);
+
+        for ($index = 0; $index < ProjectTrafficService::MAX_PATHS_PER_DAY; $index++) {
+            $traffic->recordPublicDocument($project, 'generated-'.$index);
+        }
+
+        $traffic->recordPublicDocument($project, 'generated-overflow-a');
+        $traffic->recordPublicDocument($project, 'generated-overflow-b');
+
+        $this->assertSame(
+            ProjectTrafficService::MAX_PATHS_PER_DAY + 1,
+            DB::table('project_traffic_days')->where('project_id', $project->id)->count(),
+        );
+        $this->assertDatabaseHas('project_traffic_days', [
+            'project_id' => $project->id,
+            'path' => ProjectTrafficService::OTHER_PATH,
+            'views' => 2,
+        ]);
+    }
+
     public function test_owner_sees_zero_filled_thirty_day_summary_and_other_accounts_cannot_read_it(): void
     {
         $owner = User::factory()->create();

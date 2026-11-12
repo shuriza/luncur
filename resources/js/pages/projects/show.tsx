@@ -353,6 +353,8 @@ export default function ProjectShow({
         'host',
         'domain',
         'base_version',
+        // Rendered inside the publish panel, next to the button that failed.
+        'approval',
     ]);
     const pageErrors = Object.entries(errors).filter(
         ([key]) => !inlineErrorKeys.has(key),
@@ -1226,6 +1228,20 @@ export default function ProjectShow({
                                 {publish.errors.base_version && (
                                     <p className="text-[11px] text-amber-700">
                                         {publish.errors.base_version}
+                                    </p>
+                                )}
+                                {/*
+                                 * The review gate is the one publish refusal
+                                 * that is not about the form itself, so it has
+                                 * no other surface: without this the button
+                                 * looked like it did nothing.
+                                 */}
+                                {errors.approval && (
+                                    <p
+                                        role="alert"
+                                        className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+                                    >
+                                        {errors.approval}
                                     </p>
                                 )}
                             </div>

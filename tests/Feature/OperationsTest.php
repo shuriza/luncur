@@ -429,6 +429,34 @@ class OperationsTest extends TestCase
         $this->assertTrue($active->fresh()->isProcessing());
     }
 
+    public function test_a_worker_cannot_commit_a_revision_after_the_reaper_failed_it(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Race', 'race');
+        $deployment = app(SiteDeploymentService::class)->createProcessingDeployment(
+            project: $project,
+            actor: $owner,
+            source: 'upload',
+            originalName: 'race.zip',
+            expectedVersion: null,
+            note: null,
+            reservedSize: 1024,
+        );
+        $deployment->forceFill(['status' => Deployment::STATUS_FAILED, 'reserved_size' => 0])->save();
+        $staging = app(DeploymentArchiveService::class)->makeStagingDirectory();
+        File::put($staging.DIRECTORY_SEPARATOR.'index.html', '<h1>late</h1>');
+
+        try {
+            $this->expectException(ValidationException::class);
+            app(DeploymentCommitter::class)->commitStaging($deployment->fresh(), $project->fresh(), $staging);
+        } finally {
+            File::deleteDirectory($staging);
+        }
+
+        $this->assertTrue($deployment->fresh()->isFailed());
+        $this->assertSame(0, $deployment->fresh()->files()->count());
+    }
+
     public function test_purging_the_trash_removes_only_expired_projects(): void
     {
         $owner = User::factory()->create();
@@ -1722,7 +1750,11 @@ class OperationsTest extends TestCase
             'project_id' => null,
             'actor_id' => $operator->id,
             'action' => 'api_token_created',
-            'details' => ['name' => 'CI', 'token' => 'lnc_secret'],
+            'details' => [
+                'name' => 'CI',
+                'token' => 'lnc_secret',
+                'payload' => ['email' => 'owner@example.test', 'path' => 'private.txt'],
+            ],
         ]);
         ActivityEvent::create([
             'project_id' => null,
@@ -1736,7 +1768,9 @@ class OperationsTest extends TestCase
             ->assertInertia(fn (AssertableInertia $page) => $page
                 ->where('audit.total', 1)
                 ->where('audit.data.0.action', 'api_token_created')
-                ->where('audit.data.0.details.token', '[REDACTED]'));
+                ->where('audit.data.0.details.token', '[REDACTED]')
+                ->where('audit.data.0.details.payload.email', '[REDACTED]')
+                ->where('audit.data.0.details.payload.path', '[REDACTED]'));
     }
 
     /**

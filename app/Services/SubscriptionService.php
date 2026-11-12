@@ -54,13 +54,31 @@ class SubscriptionService
                     return false;
                 }
 
-                SubscriptionEvent::create([
-                    'provider' => $payload['provider'],
-                    'event_id' => $payload['event_id'],
-                    'processed_at' => Carbon::now(),
-                ]);
+                try {
+                    SubscriptionEvent::create([
+                        'provider' => $payload['provider'],
+                        'event_id' => $payload['event_id'],
+                        'processed_at' => Carbon::now(),
+                    ]);
+                } catch (UniqueConstraintViolationException $exception) {
+                    // Only the event ledger's unique index represents a safe
+                    // duplicate. A subscription identity collision must remain
+                    // an error instead of being reported as an accepted replay.
+                    if (SubscriptionEvent::query()
+                        ->where('provider', $payload['provider'])
+                        ->where('event_id', $payload['event_id'])
+                        ->exists()) {
+                        return false;
+                    }
+
+                    throw $exception;
+                }
 
                 $user = User::query()->findOrFail($payload['user_id']);
+                // Serialise events for one account so a provider that does not
+                // expose a subscription id cannot create two null-id rows for
+                // the same user during concurrent callbacks.
+                User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail();
                 $subscription = $this->upsertSubscription($user, $payload);
 
                 $this->plans->recordSubscriptionChange($user, $subscription, 'subscription_updated', [
@@ -83,12 +101,27 @@ class SubscriptionService
      */
     private function upsertSubscription(User $user, array $payload): Subscription
     {
-        $attributes = [
-            'provider' => $payload['provider'],
-            'subscription_id' => $payload['subscription_id'] ?? null,
-        ];
+        $provider = (string) $payload['provider'];
+        $subscriptionId = isset($payload['subscription_id'])
+            ? (string) $payload['subscription_id']
+            : null;
 
-        $subscription = Subscription::query()->firstOrNew($attributes);
+        $query = Subscription::query()
+            ->where('provider', $provider)
+            ->where('user_id', $user->id);
+
+        if ($subscriptionId === null || $subscriptionId === '') {
+            $query->whereNull('subscription_id');
+            $subscriptionId = null;
+        } else {
+            $query->where('subscription_id', $subscriptionId);
+        }
+
+        $subscription = $query->first() ?? new Subscription([
+            'user_id' => $user->id,
+            'provider' => $provider,
+            'subscription_id' => $subscriptionId,
+        ]);
 
         $subscription->fill([
             'user_id' => $user->id,

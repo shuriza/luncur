@@ -95,6 +95,17 @@ class SendDeploymentWebhook implements ShouldBeUnique, ShouldQueue
             return;
         }
 
+        try {
+            $httpOptions = app(DeploymentWebhookService::class)->httpOptions($url);
+        } catch (ValidationException $exception) {
+            $this->recordTerminalFailure(
+                $delivery,
+                (string) ($exception->validator->errors()->first('webhook_url') ?: 'URL webhook ditolak pemeriksaan keamanan.'),
+            );
+
+            return;
+        }
+
         $delivery->forceFill([
             'attempts' => $delivery->attempts + 1,
             'last_attempt_at' => now(),
@@ -131,6 +142,7 @@ class SendDeploymentWebhook implements ShouldBeUnique, ShouldQueue
             $response = Http::connectTimeout(3)
                 ->timeout(10)
                 ->withoutRedirecting()
+                ->withOptions($httpOptions)
                 ->withHeaders([
                     'Content-Type' => 'application/json',
                     'X-Luncur-Signature' => 'sha256='.$signature,

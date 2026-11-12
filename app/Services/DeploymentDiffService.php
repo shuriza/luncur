@@ -20,6 +20,9 @@ class DeploymentDiffService
 
     public const MAX_DIFF_LINES = 2000;
 
+    /** Maximum LCS cells allocated by the bounded line diff. */
+    public const MAX_DIFF_CELLS = 250000;
+
     /**
      * @return array{
      *     path: string,
@@ -79,6 +82,12 @@ class DeploymentDiffService
 
         if (count($beforeLines) > self::MAX_DIFF_LINES || count($afterLines) > self::MAX_DIFF_LINES) {
             $result['reason'] = 'File terlalu panjang untuk dibandingkan di peramban. Unduh revisi untuk memeriksa seluruh isi.';
+
+            return $result;
+        }
+
+        if (count($beforeLines) * count($afterLines) > self::MAX_DIFF_CELLS) {
+            $result['reason'] = 'Kombinasi baris terlalu besar untuk dibandingkan dengan aman. Unduh revisi untuk memeriksa seluruh isi.';
 
             return $result;
         }

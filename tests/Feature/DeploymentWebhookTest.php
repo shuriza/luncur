@@ -67,6 +67,25 @@ class DeploymentWebhookTest extends TestCase
         Queue::assertPushed(SendDeploymentWebhook::class, 1);
     }
 
+    public function test_pending_outbox_deliveries_can_be_requeued_after_a_dispatch_gap(): void
+    {
+        Queue::fake();
+        $this->freezeTime();
+        $owner = User::factory()->create(['plan' => 'legacy']);
+        $project = Project::factory()->for($owner)->create();
+        $service = app(DeploymentWebhookService::class);
+        $service->register($project, 'https://ci.example.test/hooks');
+        $deployment = Deployment::factory()->for($project)->create([
+            'actor_id' => $owner->id,
+            'status' => Deployment::STATUS_READY,
+        ]);
+        $delivery = $service->reserve($deployment);
+
+        $this->travel(2)->minutes();
+        $this->assertSame(1, $service->requeuePending());
+        Queue::assertPushed(SendDeploymentWebhook::class, fn (SendDeploymentWebhook $job): bool => $job->deliveryId === $delivery->id);
+    }
+
     public function test_disabled_webhook_before_handle_is_recorded_without_an_http_request(): void
     {
         Queue::fake();
@@ -101,6 +120,20 @@ class DeploymentWebhookTest extends TestCase
 
         Http::assertNothingSent();
         $this->assertTrue($delivery->fresh()->isFailed());
+    }
+
+    public function test_webhook_urls_cannot_embed_credentials_or_fragments(): void
+    {
+        $service = app(DeploymentWebhookService::class);
+
+        foreach (['https://user:pass@ci.example.test/hooks', 'https://ci.example.test/hooks#secret'] as $url) {
+            try {
+                $service->assertDeliverable($url);
+                $this->fail('Unsafe webhook URL should be rejected.');
+            } catch (ValidationException $exception) {
+                $this->assertArrayHasKey('webhook_url', $exception->errors());
+            }
+        }
     }
 
     public function test_retry_preserves_the_signed_delivery_identity_and_deployment_status(): void

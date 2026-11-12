@@ -20,6 +20,7 @@ perlu menyiapkan VPS, Nginx, basis data, dan sertifikat sendiri.
 - [Galeri antarmuka](#galeri-antarmuka)
 - [Konsep inti](#konsep-inti)
 - [Menjalankan secara lokal](#menjalankan-secara-lokal)
+- [Demonstrasi Luncur](#demonstrasi-luncur)
 - [Alur kerja](#alur-kerja)
 - [Kontrak URL publik](#kontrak-url-publik)
 - [Redirect URL](#redirect-url)
@@ -198,6 +199,103 @@ php artisan config:clear
 ```
 
 Akun dengan email tersebut dapat membuka `/operator`.
+
+---
+
+## Demonstrasi Luncur
+
+Demo ini menyiapkan **tiga akun** dan **tiga proyek nyata** lewat alur aplikasi
+yang sama dengan pengguna sungguhan: unggah ZIP, sunting, publikasi, dan minta
+persetujuan rilis. Tidak ada revisi palsu, traffic buatan, atau status webhook
+karangan.
+
+### Menyiapkan demo
+
+Jalankan pada **checkout terpisah** dengan database kosong, bukan pada database
+kerja Anda. `DemoSeeder` menolak berjalan bila sudah ada akun atau proyek.
+
+```bash
+git clone https://github.com/shuriza/luncur.git luncur-demo
+cd luncur-demo
+composer install
+cp .env.example .env
+php artisan key:generate
+touch database/database.sqlite
+php artisan migrate
+php artisan db:seed --class=Database\Seeders\DemoSeeder
+npm install && npm run build
+composer dev
+```
+
+Seeder juga menolak di luar lingkungan `local`/`testing` dan bila basis datanya
+bukan SQLite atau content disk-nya bukan `local`. Untuk mengulang demo, hapus
+checkout lalu mulai lagi; tidak ada reset otomatis yang menghapus data.
+
+### Akun demo
+
+| Peran                  | Email                     | Kata sandi        |
+| ---------------------- | ------------------------- | ----------------- |
+| Pemilik (paket Studio) | `owner@demo.luncur.test`  | `LuncurDemo2026!` |
+| Editor                 | `editor@demo.luncur.test` | `LuncurDemo2026!` |
+| Viewer                 | `viewer@demo.luncur.test` | `LuncurDemo2026!` |
+
+Akun-akun ini hanya ada di database demo. Jangan memakai kata sandi yang sama
+pada instalasi yang dapat diakses publik.
+
+### Tiga proyek untuk diceritakan
+
+| Proyek            | Keadaan awal                                      | Yang dibuktikan                                  |
+| ----------------- | ------------------------------------------------- | ------------------------------------------------ |
+| `demo-ruang-reka` | Rilis v1 publik, ruang kerja berisi revisi v2     | Ruang kerja dan rilis publik terpisah            |
+| `demo-tinjauan`   | Draft, wajib peninjauan, satu permintaan menunggu | Editor tidak dapat menerbitkan tanpa persetujuan |
+| `demo-draft`      | Draft, belum pernah publik                        | URL publik 404 sampai dipublikasikan             |
+
+Situs contohnya fiktif: **Ruang Reka**, lokakarya kreatif. Kedua revisinya
+berbeda jelas — v1 menulis "Pendaftaran segera dibuka", v2 menulis "Pendaftaran
+dibuka" dengan jadwal yang diperbarui. Sumbernya ada di `resources/demo/`.
+
+### Skrip presentasi (±8 menit)
+
+1. **Masuk sebagai pemilik.** Dasbor menampilkan tiga proyek: satu publik, dua
+   draft.
+2. **Buka situs publik** `demo-ruang-reka` di tab lain. Perhatikan teks
+   "Pendaftaran segera dibuka" dan tanggal lama.
+3. **Buka proyeknya → Preview.** Ruang kerja sudah berisi revisi baru. Tekan
+   **Publikasikan revisi kerja**, lalu muat ulang tab publik: teks berubah
+   menjadi "Pendaftaran dibuka" dengan tanggal baru. Rilis lama tetap utuh di
+   **Riwayat** dan dapat dibandingkan atau dipulihkan.
+4. **Buka `demo-draft`.** Tab publiknya 404 karena belum pernah dirilis.
+   Publikasikan bila ingin menunjukkan bahwa draft tidak bocor sebelum rilis.
+5. **Beralih ke editor** (`editor@demo.luncur.test`). Buka `demo-tinjauan`,
+   tekan **Publikasikan sekarang**: muncul pesan bahwa revisi menunggu
+   peninjauan, dan URL publik tetap 404.
+6. **Kembali sebagai pemilik**, buka **Pengaturan → Permintaan rilis**, tekan
+   **Setujui**. Editor (atau pemilik) kini dapat menerbitkan.
+7. **Tunjukkan batas peran.** Masuk sebagai viewer: tombol publikasi dan
+   pengaturan tidak tersedia. Editor tidak dapat menyetujui permintaannya
+   sendiri.
+8. **Opsional — webhook.** Isi URL callback ke penerima lokal, publikasikan
+   revisi, lalu periksa **Riwayat pengiriman webhook**. Kegagalan dapat dikirim
+   ulang, dan ID pengiriman tetap sama.
+
+### Yang sengaja tidak disiapkan
+
+- **Traffic/analytics.** Angka kunjungan hanya muncul dari kunjungan nyata ke
+  URL publik; demo tidak mengarang data.
+- **Domain kustom.** Verifikasi DNS membutuhkan infrastruktur nyata.
+- **Pembayaran.** Tanpa penyedia checkout, halaman paket mencatat permintaan
+  untuk operator, bukan transaksi.
+- **Webhook sukses.** Penerima callback harus Anda jalankan sendiri agar
+  tanda tangan HMAC benar-benar diverifikasi.
+
+### Membersihkan demo
+
+```bash
+rm -rf luncur-demo        # checkout demo beserta database dan snapshot-nya
+```
+
+Karena demo memakai database dan direktori penyimpanan milik checkout itu
+sendiri, menghapus foldernya tidak menyentuh instalasi kerja Anda.
 
 ---
 
@@ -559,6 +657,7 @@ php artisan luncur:doctor            # laporkan kesiapan produksi apa adanya
 php artisan luncur:reap-deployments  # gagalkan revisi yang berhenti di tengah
 php artisan luncur:purge-trash       # hapus permanen proyek kedaluwarsa
 php artisan luncur:prune-traffic     # buang agregat traffic di luar jendela analytics
+php artisan luncur:requeue-webhooks  # pulihkan delivery webhook yang tertahan
 ```
 
 `luncur:doctor` memeriksa konfigurasi nyata mesin ini dan melaporkan kegagalan
@@ -591,12 +690,17 @@ penghapusan di sana permanen.
 | `luncur:reap-deployments`  | setiap 10 menit |
 | `luncur:purge-trash`       | harian 03.30    |
 | `luncur:prune-traffic`     | harian 04.10    |
+| `luncur:requeue-webhooks`  | setiap 5 menit  |
 
 `luncur:prune-traffic` menerima `--days=` dengan aturan yang sama seperti
 `luncur:purge-trash`: override kosong, bukan angka, atau nol ditolak dengan exit
 code non-nol. Jendela bawaan 400 hari (`LUNCUR_TRAFFIC_RETENTION_DAYS`), jauh di
 atas rentang analytics terjauh (90 hari), jadi sweep ini tidak pernah mengubah
 laporan yang bisa diminta pengguna.
+
+Analytics menyimpan paling banyak 1.000 path berbeda per proyek per hari. Path
+berikutnya digabung ke `/__other__`, sehingga fallback SPA tidak dapat membuat
+baris database tanpa batas hanya dengan URL acak.
 
 **Antrean unggahan bersifat opsional.** Secara default unggahan diproses di
 dalam request. Mengaktifkan `LUNCUR_QUEUE_DEPLOYMENTS=true` tanpa worker yang

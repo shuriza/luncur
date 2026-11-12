@@ -77,6 +77,29 @@ class DeploymentWebhookService
      */
     public function dispatch(Deployment $deployment): ?DeploymentWebhookDelivery
     {
+        $delivery = $this->reserve($deployment);
+
+        if ($delivery instanceof DeploymentWebhookDelivery && $delivery->isPending()) {
+            $this->enqueue($delivery);
+        }
+
+        $project = Project::find($delivery?->project_id);
+        if ($project instanceof Project) {
+            $this->pruneHistory($project);
+        }
+
+        return $delivery;
+    }
+
+    /**
+     * Write the durable outbox row without dispatching a queue job.
+     *
+     * Callers that are already inside the deployment transaction use this
+     * method so a process dying after commit leaves a pending row that the
+     * maintenance pass can requeue.
+     */
+    public function reserve(Deployment $deployment): ?DeploymentWebhookDelivery
+    {
         // Read the project fresh rather than through the deployment's cached
         // relation: the callback URL may have been set after that relation was
         // loaded, and a stale empty value would silently skip the delivery.
@@ -92,7 +115,7 @@ class DeploymentWebhookService
             return null;
         }
 
-        $delivery = DeploymentWebhookDelivery::query()->createOrFirst(
+        return DeploymentWebhookDelivery::query()->createOrFirst(
             [
                 'project_id' => $project->id,
                 'deployment_id' => $deployment->id,
@@ -100,15 +123,27 @@ class DeploymentWebhookService
             ],
             ['status' => DeploymentWebhookDelivery::STATUS_PENDING],
         );
+    }
 
-        if (! $delivery->wasRecentlyCreated) {
-            return $delivery;
+    /**
+     * Recover pending outbox rows after a process died between commit and queue
+     * dispatch. Unique jobs make requeueing an already-running delivery safe.
+     */
+    public function requeuePending(int $minimumAgeSeconds = 60): int
+    {
+        $cutoff = now()->subSeconds(max(0, $minimumAgeSeconds));
+        $deliveries = DeploymentWebhookDelivery::query()
+            ->where('status', DeploymentWebhookDelivery::STATUS_PENDING)
+            ->where('created_at', '<=', $cutoff)
+            ->orderBy('created_at')
+            ->limit(500)
+            ->get();
+
+        foreach ($deliveries as $delivery) {
+            $this->enqueue($delivery);
         }
 
-        $this->enqueue($delivery);
-        $this->pruneHistory($project);
-
-        return $delivery;
+        return $deliveries->count();
     }
 
     /**
@@ -220,6 +255,12 @@ class DeploymentWebhookService
             throw ValidationException::withMessages(['webhook_url' => 'URL webhook tidak valid.']);
         }
 
+        if (isset($parts['user'], $parts['pass']) || isset($parts['fragment'])) {
+            throw ValidationException::withMessages([
+                'webhook_url' => 'URL webhook tidak boleh memuat kredensial atau fragmen URL.',
+            ]);
+        }
+
         if (! in_array(strtolower($parts['scheme']), self::ALLOWED_SCHEMES, true)) {
             throw ValidationException::withMessages(['webhook_url' => 'URL webhook harus http atau https.']);
         }
@@ -258,6 +299,47 @@ class DeploymentWebhookService
                 ]);
             }
         }
+    }
+
+    /**
+     * Pin the request to an address that passed the SSRF check. Without this,
+     * DNS can return a public address during validation and a private address
+     * when the HTTP client connects a moment later.
+     *
+     * @return array{curl?: array<int, list<string>>}
+     */
+    public function httpOptions(string $url): array
+    {
+        $parts = parse_url($url);
+        if ($parts === false || ! isset($parts['scheme'], $parts['host'])) {
+            return [];
+        }
+
+        $host = $this->normalizeHost($parts['host']);
+        if ($this->literalIpv4($host) !== null || filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            return [];
+        }
+
+        $addresses = $this->resolve($host);
+        foreach ($addresses as $address) {
+            if (! $this->isPublicAddress($address)) {
+                throw ValidationException::withMessages([
+                    'webhook_url' => 'URL webhook tidak boleh mengarah ke alamat internal atau lokal.',
+                ]);
+            }
+        }
+
+        $address = $addresses[0] ?? null;
+        if ($address === null) {
+            throw ValidationException::withMessages(['webhook_url' => 'Host webhook tidak dapat diresolusi.']);
+        }
+
+        $port = (int) ($parts['port'] ?? (strtolower((string) $parts['scheme']) === 'https' ? 443 : 80));
+        $resolved = str_contains($address, ':') ? '['.$address.']' : $address;
+
+        return [
+            'curl' => [CURLOPT_RESOLVE => ["{$host}:{$port}:{$resolved}"]],
+        ];
     }
 
     /**
