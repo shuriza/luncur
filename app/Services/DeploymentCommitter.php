@@ -152,6 +152,12 @@ class DeploymentCommitter
                         return $locked->load('files');
                     }
 
+                    if (! $locked->isProcessing()) {
+                        throw ValidationException::withMessages([
+                            'upload' => 'Revisi ini sudah dihentikan dan tidak dapat dilanjutkan.',
+                        ]);
+                    }
+
                     $reserved = $locked;
                 }
 
@@ -248,6 +254,11 @@ class DeploymentCommitter
                         'total_size' => $totalSize,
                     ],
                 ]);
+
+                // Reserve the webhook outbox row before the transaction commits.
+                // Queue dispatch happens after commit, so a process crash cannot
+                // lose the event between the revision write and the job enqueue.
+                app(DeploymentWebhookService::class)->reserve($deployment);
 
                 return $deployment->load('files');
             });

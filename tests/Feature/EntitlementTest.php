@@ -129,6 +129,35 @@ class EntitlementTest extends TestCase
         $this->assertDatabaseCount('subscription_events', 1);
     }
 
+    public function test_null_subscription_ids_are_scoped_to_the_account(): void
+    {
+        $first = User::factory()->create(['plan' => 'starter']);
+        $second = User::factory()->create(['plan' => 'starter']);
+        $service = app(SubscriptionService::class);
+
+        $base = [
+            'provider' => 'wijayapay',
+            'subscription_id' => null,
+            'plan' => 'studio',
+            'status' => Subscription::STATUS_ACTIVE,
+            'current_period_end' => null,
+        ];
+
+        $this->assertTrue($service->applyEvent($base + [
+            'event_id' => 'payment_first',
+            'user_id' => $first->id,
+        ]));
+        $this->assertTrue($service->applyEvent($base + [
+            'event_id' => 'payment_second',
+            'user_id' => $second->id,
+        ]));
+
+        $this->assertSame(1, $first->fresh()->subscriptions()->count());
+        $this->assertSame(1, $second->fresh()->subscriptions()->count());
+        $this->assertSame('studio', app(EntitlementResolver::class)->effectivePlanKey($first->fresh()));
+        $this->assertSame('studio', app(EntitlementResolver::class)->effectivePlanKey($second->fresh()));
+    }
+
     /**
      * An operator override outranks both the assigned plan and a subscription,
      * is recorded, and can be cleared to restore the exact previous state.

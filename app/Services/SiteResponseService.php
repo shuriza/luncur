@@ -28,6 +28,9 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 class SiteResponseService
 {
+    /** Maximum HTML/CSS payload rewritten in memory for a single response. */
+    public const MAX_REWRITE_BYTES = 4194304;
+
     /**
      * Marks a response as served content.
      *
@@ -94,7 +97,7 @@ class SiteResponseService
 
         $headers = $this->headers($file);
 
-        if ($this->isHtml($file) || $this->isCss($file)) {
+        if (($this->isHtml($file) || $this->isCss($file)) && $file->size <= self::MAX_REWRITE_BYTES) {
             $key = app(ContentStore::class)->fileKey(
                 $this->committer->prefix($project, $deployment),
                 $file->path,
@@ -109,6 +112,10 @@ class SiteResponseService
             return response($contents, $status, $headers);
         }
 
+        // Large HTML/CSS remains streamable instead of being copied into PHP
+        // memory and passed through regex rewriting. It is still served with
+        // the same sandbox policy; authors should keep root-relative assets in
+        // smaller entry documents when rewrite support is required.
         $key = app(ContentStore::class)->fileKey(
             $this->committer->prefix($project, $deployment),
             $file->path,

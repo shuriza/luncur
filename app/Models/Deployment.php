@@ -14,6 +14,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
     'actor_id',
     'source',
     'original_name',
+    'idempotency_key',
+    'idempotency_fingerprint',
     'file_count',
     'total_size',
     'reserved_size',

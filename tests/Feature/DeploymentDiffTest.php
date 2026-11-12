@@ -253,6 +253,31 @@ class DeploymentDiffTest extends TestCase
         $this->assertSame([], $diff['lines']);
     }
 
+    public function test_a_large_line_matrix_falls_back_before_allocating_the_lcs_table(): void
+    {
+        $owner = User::factory()->create();
+        $project = app(ProjectService::class)->create($owner, 'Matriks', 'matriks');
+        $service = app(SiteDeploymentService::class);
+        $lineCount = (int) ceil(sqrt(DeploymentDiffService::MAX_DIFF_CELLS)) + 1;
+        $before = implode("\n", array_fill(0, $lineCount, 'sebelum'))."\n";
+        $after = implode("\n", array_fill(0, $lineCount, 'sesudah'))."\n";
+
+        $first = $service->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Home</h1>',
+            'matrix.txt' => $before,
+        ]));
+        $second = $service->deployUpload($project, $owner, $this->zipUpload([
+            'index.html' => '<h1>Home</h1>',
+            'matrix.txt' => $after,
+        ]));
+
+        $diff = app(DeploymentDiffService::class)->diff($project, $first, $second, 'matrix.txt');
+
+        $this->assertSame('summary', $diff['mode']);
+        $this->assertStringContainsString('Kombinasi baris', (string) $diff['reason']);
+        $this->assertSame([], $diff['lines']);
+    }
+
     /**
      * Added and removed files are classified from the file list and diffed
      * against empty content, so a brand-new file is not reported as unreadable

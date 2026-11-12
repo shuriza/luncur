@@ -36,6 +36,7 @@ class OwnerNotificationsTest extends TestCase
         ]);
 
         app(SiteDeploymentService::class)->failDeployment($deployment, 'Arsip tidak dapat dibuka.');
+        app(SiteDeploymentService::class)->failDeployment($deployment->fresh(), 'Arsip tidak dapat dibuka lagi.');
 
         Notification::assertSentToTimes($owner, DeploymentFailedNotification::class, 1);
 

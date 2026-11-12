@@ -63,7 +63,26 @@ class SiteDeploymentService
         UploadedFile $upload,
         ?int $expectedVersion = null,
         ?string $note = null,
+        ?string $idempotencyKey = null,
+        ?string $idempotencyFingerprint = null,
     ): Deployment {
+        if ($idempotencyKey !== null) {
+            $existing = $project->deployments()
+                ->where('actor_id', $actor->id)
+                ->where('idempotency_key', $idempotencyKey)
+                ->first();
+
+            if ($existing instanceof Deployment) {
+                if ($existing->idempotency_fingerprint !== $idempotencyFingerprint) {
+                    throw ValidationException::withMessages([
+                        'idempotency_key' => 'Kunci ini sudah dipakai untuk berkas yang berbeda.',
+                    ]);
+                }
+
+                return $existing;
+            }
+        }
+
         if ($upload->getSize() > DeploymentRules::MAX_UPLOAD_BYTES) {
             throw ValidationException::withMessages(['upload' => 'Ukuran upload maksimal 15 MB.']);
         }
@@ -81,7 +100,13 @@ class SiteDeploymentService
             expectedVersion: $expectedVersion,
             note: $note,
             reservedSize: $size * 2,
+            idempotencyKey: $idempotencyKey,
+            idempotencyFingerprint: $idempotencyFingerprint,
         );
+
+        if ($idempotencyKey !== null && ! $deployment->wasRecentlyCreated) {
+            return $deployment;
+        }
 
         return $this->prepareReservedDeployment($deployment, $upload, $project);
     }
@@ -102,6 +127,8 @@ class SiteDeploymentService
         ?int $expectedVersion,
         ?string $note,
         int $reservedSize,
+        ?string $idempotencyKey = null,
+        ?string $idempotencyFingerprint = null,
     ): Deployment {
         return DB::transaction(function () use (
             $project,
@@ -111,12 +138,34 @@ class SiteDeploymentService
             $expectedVersion,
             $note,
             $reservedSize,
+            $idempotencyKey,
+            $idempotencyFingerprint,
         ): Deployment {
             $current = Project::whereKey($project->id)->lockForUpdate()->first();
             if (! $current instanceof Project) {
                 abort(404);
             }
             $owner = User::whereKey($current->user_id)->lockForUpdate()->firstOrFail();
+
+            if ($idempotencyKey !== null) {
+                $existing = Deployment::query()
+                    ->where('project_id', $current->id)
+                    ->where('actor_id', $actor->id)
+                    ->where('idempotency_key', $idempotencyKey)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($existing instanceof Deployment) {
+                    if ($existing->idempotency_fingerprint !== $idempotencyFingerprint) {
+                        throw ValidationException::withMessages([
+                            'idempotency_key' => 'Kunci ini sudah dipakai untuk berkas yang berbeda.',
+                        ]);
+                    }
+
+                    return $existing;
+                }
+            }
+
             app(StorageQuotaService::class)->assertCapacity($owner, $reservedSize);
             if ($expectedVersion !== null && $current->lock_version !== $expectedVersion) {
                 throw StaleProjectException::forField('base_version');
@@ -126,6 +175,8 @@ class SiteDeploymentService
                 'actor_id' => $actor->id,
                 'source' => $source,
                 'original_name' => $originalName,
+                'idempotency_key' => $idempotencyKey,
+                'idempotency_fingerprint' => $idempotencyFingerprint,
                 'file_count' => 0,
                 'total_size' => 0,
                 'reserved_size' => $reservedSize,
@@ -194,19 +245,47 @@ class SiteDeploymentService
     /**
      * Mark a revision as failed and release the space it reserved.
      */
-    public function failDeployment(Deployment $deployment, string $reason): void
+    public function failDeployment(Deployment $deployment, string $reason): bool
     {
-        $deployment->forceFill([
-            'status' => Deployment::STATUS_FAILED,
-            'failure_reason' => Str::limit($reason, 500, ''),
-            'reserved_size' => 0,
-            'heartbeat_at' => null,
-        ])->save();
+        $updated = DB::transaction(function () use ($deployment, $reason): int {
+            $updated = Deployment::query()
+                ->whereKey($deployment->id)
+                ->where('status', Deployment::STATUS_PROCESSING)
+                ->update([
+                    'status' => Deployment::STATUS_FAILED,
+                    'failure_reason' => Str::limit($reason, 500, ''),
+                    'reserved_size' => 0,
+                    'heartbeat_at' => null,
+                    'updated_at' => now(),
+                ]);
+
+            if ($updated === 1) {
+                $deployment->refresh();
+
+                try {
+                    app(DeploymentWebhookService::class)->reserve($deployment);
+                } catch (\Throwable $exception) {
+                    // Failure reporting must not turn a failed deployment back
+                    // into an unhandled worker exception.
+                    report($exception);
+                }
+            }
+
+            return $updated;
+        });
+
+        if ($updated !== 1) {
+            return false;
+        }
+
+        $deployment->refresh();
 
         // Every failed revision funnels through here, so this is the single
         // place that can tell the owner their upload did not make it.
         app(AccountNotifier::class)->deploymentFailed($deployment, $reason);
         app(DeploymentWebhookService::class)->dispatch($deployment);
+
+        return true;
     }
 
     /**

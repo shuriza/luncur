@@ -10,12 +10,37 @@ class ProjectTrafficService
 {
     public const WINDOW_DAYS = 30;
 
+    /** Maximum distinct paths retained for one project/day. */
+    public const MAX_PATHS_PER_DAY = 1000;
+
+    public const OTHER_PATH = '/__other__';
+
     public function recordPublicDocument(Project $project, string $path): void
     {
         $day = CarbonImmutable::now('UTC')->toDateString();
         $path = mb_substr('/'.ltrim($path, '/'), 0, 512);
         if (preg_match('/[\x00-\x1f\x7f]/', $path) === 1) {
             return;
+        }
+
+        // SPA fallback makes arbitrary extensionless URLs look like successful
+        // documents. Keep analytics bounded so a bot cannot create an unlimited
+        // number of rows by inventing paths for one day.
+        $known = DB::table('project_traffic_days')
+            ->where('project_id', $project->id)
+            ->where('day', $day)
+            ->where('path', $path)
+            ->exists();
+
+        if (! $known) {
+            $pathCount = (int) DB::table('project_traffic_days')
+                ->where('project_id', $project->id)
+                ->where('day', $day)
+                ->count();
+
+            if ($pathCount >= self::MAX_PATHS_PER_DAY) {
+                $path = self::OTHER_PATH;
+            }
         }
 
         DB::table('project_traffic_days')->insertOrIgnore([

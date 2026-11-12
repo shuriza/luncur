@@ -23,7 +23,10 @@ export default defineConfig({
     webServer: {
         command: 'node tests/browser/server.mjs',
         url: `http://127.0.0.1:${process.env.BROWSER_PORT ?? '8001'}/healthz`,
-        reuseExistingServer: !process.env.CI,
+        // A stale process can have a different APP_URL, database, or asset
+        // build and makes local failures look like missing form controls.
+        // Reuse is opt-in for deliberate debugging only.
+        reuseExistingServer: process.env.PLAYWRIGHT_REUSE_SERVER === 'true',
         timeout: 120_000,
     },
 });

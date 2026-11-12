@@ -4,13 +4,29 @@
 // fixtures, so a browser run never touches the development database. Playwright
 // starts this process (see playwright.config.ts) and waits for the port.
 import { spawn } from 'node:child_process';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const database = resolve(root, 'database', 'browser.sqlite');
 const port = process.env.BROWSER_PORT ?? '8001';
+const hotFile = resolve(root, 'public', 'hot');
+
+// A developer's Vite server may leave `public/hot` behind. Laravel prefers it
+// over the production manifest, so the browser server would accidentally load
+// assets from :5173 instead of the build it just produced. Isolate that marker
+// for this run and restore it when Playwright tears the server down.
+const previousHotFile = existsSync(hotFile) ? readFileSync(hotFile) : null;
+if (previousHotFile !== null) {
+    rmSync(hotFile);
+}
+
+process.on('exit', () => {
+    if (previousHotFile !== null) {
+        writeFileSync(hotFile, previousHotFile);
+    }
+});
 
 // Git Bash rewrites POSIX-looking values on the way into a spawned process, so
 // `SESSION_PATH=/` arrives as `C:/Program Files/Git/` and every page that sets a
@@ -63,17 +79,16 @@ await run([
 // must be built against the origin this server will answer on. Reusing the
 // development build leaves every form posting to :8000.
 await new Promise((resolvePromise, reject) => {
-    // On Windows the shim under .bin is a .cmd that Node cannot spawn directly.
-    const child = spawn(
-        process.platform === 'win32' ? 'vp.cmd' : 'vp',
-        ['build'],
-        {
-            cwd: root,
-            stdio: 'inherit',
-            env: harnessEnv,
-            shell: process.platform === 'win32',
-        },
-    );
+    // Invoke the package's Node entry point directly. Spawning the Windows
+    // `.cmd` shim through a shell depends on npm's PATH injection, which is not
+    // present when Playwright starts this file as a web server.
+    const vitePlus = resolve(root, 'node_modules', 'vite-plus', 'bin', 'vp');
+    const child = spawn(process.execPath, [vitePlus, 'build'], {
+        cwd: root,
+        stdio: 'inherit',
+        env: harnessEnv,
+        shell: false,
+    });
     child.on('exit', (code) =>
         code === 0
             ? resolvePromise()

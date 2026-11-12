@@ -294,12 +294,21 @@ class ProjectController extends Controller
         $slug = is_string($slug) && $slug !== $project->slug ? $slug : null;
         $name = is_string($name) && $name !== $project->name ? $name : null;
         $requiresApproval = $validated['requires_release_approval'] ?? null;
+        $expectedVersion = $request->expectedVersion();
 
         if ($requiresApproval !== null && (bool) $requiresApproval !== (bool) $project->requires_release_approval) {
             // Turning the gate off publishes nothing by itself, and turning it
             // on does not invalidate work already reviewed: pending requests
-            // keep their meaning, they just stop being required.
-            $project->forceFill(['requires_release_approval' => (bool) $requiresApproval])->save();
+            // keep their meaning, they just stop being required. The service
+            // still advances the project version so a stale publish cannot
+            // silently race this decision.
+            $project = $this->projects->updateReleaseApproval(
+                project: $project,
+                actor: $request->user(),
+                requiresApproval: (bool) $requiresApproval,
+                expectedVersion: $expectedVersion,
+            );
+            $expectedVersion = $project->lock_version;
         }
 
         if ($slug !== null || $name !== null) {
@@ -307,7 +316,7 @@ class ProjectController extends Controller
                 $project,
                 $slug,
                 $name,
-                $request->expectedVersion(),
+                $expectedVersion,
             );
         }
 

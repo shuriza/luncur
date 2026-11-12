@@ -65,6 +65,12 @@ class ProjectReleaseService
         return DB::transaction(function () use ($project, $actor, $deployment, $normalized, $expectedVersion, $note, $action): Release {
             $current = $this->lockProject($project, $expectedVersion);
 
+            // Re-check the gate after taking the project lock. The first check
+            // protects the normal path; this one closes the race where an owner
+            // enables review after validation but before the release pointer is
+            // written.
+            $this->approvals->assertPublishable($current, $deployment, $normalized);
+
             $release = $project->releases()->create([
                 'deployment_id' => $deployment->id,
                 'actor_id' => $actor->id,

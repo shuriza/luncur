@@ -246,16 +246,50 @@ class OperatorController extends Controller
      */
     private function redactAuditDetails(array $details): array
     {
-        $sensitive = ['token', 'token_hash', 'plaintext', 'password', 'secret', 'credential', 'content'];
+        /** @var array<string, mixed> $redacted */
+        $redacted = $this->redactAuditValue($details);
 
-        foreach ($details as $key => $value) {
-            $lower = mb_strtolower((string) $key);
-            if (in_array($lower, $sensitive, true) || str_contains($lower, 'token') || str_contains($lower, 'password')) {
-                $details[$key] = '[REDACTED]';
-            }
+        return $redacted;
+    }
+
+    /**
+     * Redact sensitive keys at every nesting level. Activity details are JSON
+     * owned by several services, so a top-level-only filter is too easy to
+     * bypass when a new event groups provider data under `payload`.
+     */
+    private function redactAuditValue(mixed $value, ?string $key = null): mixed
+    {
+        if ($key !== null && $this->isSensitiveAuditKey($key)) {
+            return '[REDACTED]';
         }
 
-        return $details;
+        if (! is_array($value)) {
+            return $value;
+        }
+
+        $redacted = [];
+        foreach ($value as $childKey => $childValue) {
+            $redacted[$childKey] = $this->redactAuditValue(
+                $childValue,
+                is_string($childKey) ? $childKey : null,
+            );
+        }
+
+        return $redacted;
+    }
+
+    private function isSensitiveAuditKey(string $key): bool
+    {
+        $lower = mb_strtolower($key);
+
+        return in_array($lower, [
+            'token', 'token_hash', 'plaintext', 'password', 'secret', 'credential',
+            'content', 'email', 'path', 'file_path', 'original_name',
+        ], true)
+            || str_contains($lower, 'token')
+            || str_contains($lower, 'password')
+            || str_contains($lower, 'secret')
+            || str_contains($lower, 'credential');
     }
 
     /**

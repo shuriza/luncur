@@ -363,6 +363,34 @@ class ApiContractTest extends TestCase
         $this->assertSame(1, $project->fresh()->deployments()->count());
     }
 
+    public function test_a_deployment_is_replayed_even_if_the_operation_ledger_was_not_written(): void
+    {
+        $owner = User::factory()->create();
+        $project = $this->makeProject($owner, 'Ledger gap', 'ledger-gap');
+        $token = $this->token($owner, $project, [ApiToken::SCOPE_DEPLOY]);
+        $bytes = '<h1>Sudah tersimpan</h1>';
+        $upload = $this->htmlUpload($bytes);
+        $fingerprint = (string) hash_file('sha256', $upload->getRealPath());
+
+        app(SiteDeploymentService::class)->deployUpload(
+            project: $project,
+            actor: $owner,
+            upload: $upload,
+            idempotencyKey: 'ledger-gap',
+            idempotencyFingerprint: $fingerprint,
+        );
+
+        $this->withHeader('Authorization', 'Bearer '.$token)
+            ->postJson('/api/projects/'.$project->id.'/deployments', [
+                'upload' => $this->htmlUpload($bytes),
+                'idempotency_key' => 'ledger-gap',
+            ])
+            ->assertOk()
+            ->assertJsonPath('status', 'ready');
+
+        $this->assertSame(1, $project->fresh()->deployments()->count());
+    }
+
     /**
      * Two requests can pass the replay check together; the loser of the unique
      * index must be answered with the stored result, never a 500.

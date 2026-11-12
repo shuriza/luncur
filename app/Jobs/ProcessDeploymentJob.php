@@ -15,6 +15,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 /**
@@ -52,6 +53,8 @@ class ProcessDeploymentJob implements ShouldQueue
         public string $originalName,
         public ?int $expectedVersion = null,
         public ?string $note = null,
+        public ?string $idempotencyKey = null,
+        public ?string $idempotencyFingerprint = null,
     ) {}
 
     /**
@@ -64,7 +67,35 @@ class ProcessDeploymentJob implements ShouldQueue
         UploadedFile $upload,
         ?int $expectedVersion = null,
         ?string $note = null,
+        ?string $idempotencyKey = null,
+        ?string $idempotencyFingerprint = null,
     ): self {
+        if ($idempotencyKey !== null) {
+            $existing = $project->deployments()
+                ->where('actor_id', $actor->id)
+                ->where('idempotency_key', $idempotencyKey)
+                ->first();
+
+            if ($existing instanceof Deployment) {
+                if ($existing->idempotency_fingerprint !== $idempotencyFingerprint) {
+                    throw ValidationException::withMessages([
+                        'idempotency_key' => 'Kunci ini sudah dipakai untuk berkas yang berbeda.',
+                    ]);
+                }
+
+                return new self(
+                    deploymentId: $existing->id,
+                    actorId: $actor->id,
+                    storedPath: '',
+                    originalName: $upload->getClientOriginalName(),
+                    expectedVersion: $expectedVersion,
+                    note: $note,
+                    idempotencyKey: $idempotencyKey,
+                    idempotencyFingerprint: $idempotencyFingerprint,
+                );
+            }
+        }
+
         $size = (int) $upload->getSize();
         app(StorageQuotaService::class)->assertCapacity($project->user, $size * 2);
 
@@ -76,13 +107,50 @@ class ProcessDeploymentJob implements ShouldQueue
             expectedVersion: $expectedVersion,
             note: $note,
             reservedSize: $size * 2,
+            idempotencyKey: $idempotencyKey,
+            idempotencyFingerprint: $idempotencyFingerprint,
         );
+
+        if ($idempotencyKey !== null && ! $deployment->wasRecentlyCreated) {
+            return new self(
+                deploymentId: $deployment->id,
+                actorId: $actor->id,
+                storedPath: '',
+                originalName: $upload->getClientOriginalName(),
+                expectedVersion: $expectedVersion,
+                note: $note,
+                idempotencyKey: $idempotencyKey,
+                idempotencyFingerprint: $idempotencyFingerprint,
+            );
+        }
 
         $key = app(ContentStore::class)->incomingPrefix().'/'.Str::ulid().'-'.Str::slug(
             pathinfo($upload->getClientOriginalName(), PATHINFO_FILENAME),
         ).'.'.$upload->getClientOriginalExtension();
 
-        app(ContentStore::class)->writeUpload($key, $upload);
+        try {
+            app(ContentStore::class)->writeUpload($key, $upload);
+        } catch (Throwable $exception) {
+            // The reservation was created before the upload was parked. If the
+            // disk rejects the write, release both the quota and any partial
+            // object immediately instead of waiting for the reaper.
+            try {
+                app(SiteDeploymentService::class)->failDeployment(
+                    $deployment,
+                    'Unggahan antrean tidak dapat diparkir.',
+                );
+            } catch (Throwable $failure) {
+                report($failure);
+            }
+
+            try {
+                app(ContentStore::class)->deleteKey($key);
+            } catch (Throwable $cleanup) {
+                report($cleanup);
+            }
+
+            throw $exception;
+        }
 
         return new self(
             deploymentId: $deployment->id,
@@ -91,11 +159,17 @@ class ProcessDeploymentJob implements ShouldQueue
             originalName: $upload->getClientOriginalName(),
             expectedVersion: $expectedVersion,
             note: $note,
+            idempotencyKey: $idempotencyKey,
+            idempotencyFingerprint: $idempotencyFingerprint,
         );
     }
 
     public function handle(SiteDeploymentService $deployments): void
     {
+        if ($this->storedPath === '') {
+            return;
+        }
+
         $deployment = Deployment::find($this->deploymentId);
         $project = $deployment?->project;
         $store = app(ContentStore::class);
@@ -110,6 +184,12 @@ class ProcessDeploymentJob implements ShouldQueue
         // that picked up a job whose revision was already committed must not run
         // the extraction twice.
         if ($deployment->isReady()) {
+            $this->discard();
+
+            return;
+        }
+
+        if ($deployment->isFailed()) {
             $this->discard();
 
             return;
@@ -157,7 +237,7 @@ class ProcessDeploymentJob implements ShouldQueue
         ]);
 
         $deployment = Deployment::find($this->deploymentId);
-        if ($deployment instanceof Deployment && ! $deployment->isReady()) {
+        if ($deployment instanceof Deployment && $deployment->isProcessing()) {
             app(SiteDeploymentService::class)->failDeployment(
                 $deployment,
                 $exception?->getMessage() ?: 'Revisi tidak dapat disiapkan.',
@@ -176,6 +256,7 @@ class ProcessDeploymentJob implements ShouldQueue
     public static function reapStale(): int
     {
         $cutoff = now()->subSeconds(self::STALE_AFTER_SECONDS);
+        $reaped = 0;
 
         $stale = Deployment::query()
             ->where('status', Deployment::STATUS_PROCESSING)
@@ -186,7 +267,19 @@ class ProcessDeploymentJob implements ShouldQueue
 
         $deployments = app(SiteDeploymentService::class);
 
-        foreach ($stale as $deployment) {
+        foreach ($stale as $candidate) {
+            $deployment = Deployment::query()->find($candidate->id);
+            if (! $deployment instanceof Deployment || ! $deployment->isProcessing()) {
+                continue;
+            }
+
+            // Claim the state before touching content. A worker that wins the
+            // race will either finish first or be rejected by the committer's
+            // terminal-state check; it can never resurrect this revision.
+            if (! $deployments->failDeployment($deployment, 'Revisi dihentikan karena melewati batas waktu.')) {
+                continue;
+            }
+
             $project = $deployment->project;
             if ($project instanceof Project) {
                 app(ContentStore::class)->deletePrefix(
@@ -194,10 +287,10 @@ class ProcessDeploymentJob implements ShouldQueue
                 );
             }
 
-            $deployments->failDeployment($deployment, 'Revisi dihentikan karena melewati batas waktu.');
+            $reaped++;
         }
 
-        return $stale->count();
+        return $reaped;
     }
 
     private function discard(): void
