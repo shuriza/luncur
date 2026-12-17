@@ -15,6 +15,9 @@ name: Deploy to Luncur (example)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -35,7 +38,9 @@ jobs:
 
       - name: Checkout
         if: steps.config.outputs.configured == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build static site
         if: steps.config.outputs.configured == 'true'
@@ -83,12 +88,21 @@ jobs:
           LUNCUR_TOKEN: ${{ secrets.LUNCUR_TOKEN }}
           LUNCUR_BASE_URL: ${{ vars.LUNCUR_BASE_URL }}
           LUNCUR_PROJECT: ${{ vars.LUNCUR_PROJECT }}
+          # A step output is data from the server's response. Passing it
+          # through the environment keeps it out of the script text, where
+          # `${{ }}` would splice it in before the shell parses anything.
+          DEPLOYMENT_ID: ${{ steps.deploy.outputs.deployment_id }}
         run: |
           set -euo pipefail
           base_url="${LUNCUR_BASE_URL:-http://127.0.0.1:8000}"
+
+          body=$(jq -n \
+            --arg deployment_id "${DEPLOYMENT_ID}" \
+            --arg idempotency_key "publish-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            '{deployment_id: $deployment_id, idempotency_key: $idempotency_key}')
 
           curl --fail-with-body --silent --show-error \
             -X POST "${base_url}/api/projects/${LUNCUR_PROJECT}/publish" \
             -H "Authorization: Bearer ${LUNCUR_TOKEN}" \
             -H "Content-Type: application/json" \
-            -d "{\"deployment_id\":\"${{ steps.deploy.outputs.deployment_id }}\",\"idempotency_key\":\"publish-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\"}"
+            -d "${body}"
