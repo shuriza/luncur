@@ -1,11 +1,14 @@
 {
     "$schema": "https://getcomposer.org/schema.json",
-    "name": "laravel/react-starter-kit",
+    "name": "shuriza/luncur",
     "type": "project",
-    "description": "The skeleton application for the Laravel framework.",
+    "description": "Static website publishing platform: upload HTML or a ZIP, get a public URL, manage revisions, and publish when ready.",
     "keywords": [
         "laravel",
-        "framework"
+        "inertia",
+        "react",
+        "static-site",
+        "hosting"
     ],
     "license": "MIT",
     "require": {

@@ -9,7 +9,7 @@ perlu menyiapkan VPS, Nginx, basis data, dan sertifikat sendiri.
 - **Stack:** Laravel 13 · PHP 8.3 · React 19 · Inertia 3 · TypeScript · Vite
 - **Basis data:** SQLite secara default (driver apa pun yang didukung Laravel)
 - **Antrean:** driver basis data (opsional untuk unggahan)
-- **Lisensi:** MIT
+- **Lisensi:** [MIT](LICENSE)
 
 ![Dashboard Luncur](docs/screenshots/dashboard.png)
 
@@ -1231,4 +1231,4 @@ lain. Whitelist IP callback WijayaPay (`172.235.245.77`) di sisi Anda.
 
 ## Lisensi
 
-MIT — sebagaimana dinyatakan pada `license` di `composer.json`.
+MIT — lihat [LICENSE](LICENSE).
