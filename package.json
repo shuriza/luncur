@@ -68,7 +68,7 @@
         "@laravel/vite-plugin-wayfinder": "^0.1.11",
         "@playwright/test": "^1.66.0",
         "@rolldown/plugin-babel": "^0.3.2",
-        "@types/diff": "^7.0.2",
+        "@types/diff": "^8.0.0",
         "@types/node": "^22.13.5",
         "babel-plugin-react-compiler": "^1.0.0",
         "vite-plus": "1.11.0"
