@@ -6,11 +6,7 @@
     --teal: #126b68;
     --coral: #9d4935;
     --line: #d8dfd5;
-    font-family:
-        system-ui,
-        -apple-system,
-        'Segoe UI',
-        sans-serif;
+    font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
     color: var(--ink);
     background: var(--paper);
 }
