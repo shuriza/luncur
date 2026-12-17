@@ -10,3 +10,34 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  # Minor and patch releases arrive as one grouped pull request per
+  # ecosystem; a major release gets its own, so a breaking upgrade is
+  # reviewed on its own terms.
+  - package-ecosystem: "composer"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 5
+    groups:
+      composer:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 5
+    groups:
+      npm:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
