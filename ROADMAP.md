@@ -653,7 +653,7 @@ terjangkau test HTTP biasa.
 ### Yang dikerjakan
 
 - Runner **Playwright** (`@playwright/test` + Chromium) dengan `npm run
-test:browser`. Suite-nya berdiri sendiri terhadap server khusus
+  test:browser`. Suite-nya berdiri sendiri terhadap server khusus
   (`tests/browser/server.mjs`) dan database SQLite-nya sendiri
   (`database/browser.sqlite`), jadi tidak menyentuh data pengembangan.
 - Fixture dibuat oleh `BrowserFixturesSeeder` lewat jalur yang sama dengan

@@ -69,7 +69,7 @@ final class ContentStore
      */
     public function files(string $prefix = ''): array
     {
-        return array_values($this->disk()->allFiles(trim($prefix, '/')));
+        return $this->disk()->allFiles(trim($prefix, '/'));
     }
 
     public function hasFiles(string $prefix): bool
