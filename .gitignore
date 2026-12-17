@@ -46,5 +46,6 @@ yarn-error.log
 /boost.json
 /opencode.json
 /opencode.jsonc
+/.opencode-context.md
 
 /storage/framework/browser-fixtures.json
