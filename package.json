@@ -53,7 +53,7 @@
         "diff": "^9.0.0",
         "input-otp": "^1.4.2",
         "laravel-vite-plugin": "^3.2.1",
-        "lucide-react": "^0.475.0",
+        "lucide-react": "^1.91.0",
         "motion": "^15.0.2",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
