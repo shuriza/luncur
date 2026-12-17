@@ -10,6 +10,7 @@ use App\Services\ProjectService;
 use App\Services\SiteDeploymentService;
 use Illuminate\Database\Seeder;
 use Illuminate\Http\UploadedFile;
+use RuntimeException;
 use ZipArchive;
 
 /**
@@ -19,6 +20,10 @@ use ZipArchive;
  * published site — the same path a customer takes. It is seeded into a
  * dedicated database (see `tests/browser/server.mjs`), never the development
  * one, so running the suite cannot disturb local data.
+ *
+ * It refuses every environment except local and testing: it creates a verified
+ * account with a published password and replaces whichever project holds the
+ * fixture slug, which on a real installation could belong to a customer.
  */
 class BrowserFixturesSeeder extends Seeder
 {
@@ -32,6 +37,10 @@ class BrowserFixturesSeeder extends Seeder
 
     public function run(): void
     {
+        if (! app()->environment('local', 'testing')) {
+            throw new RuntimeException('BrowserFixturesSeeder hanya boleh dijalankan di lingkungan local/testing, bukan produksi.');
+        }
+
         $owner = User::query()->firstOrCreate(
             ['email' => self::EMAIL],
             [
