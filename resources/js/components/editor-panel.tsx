@@ -1,9 +1,18 @@
+import { router, WhenMounted } from '@inertiajs/react';
 import { Save } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { router } from '@inertiajs/react';
-import CodeEditor from '@/components/code-editor';
+import {
+    lazy,
+    Suspense,
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+} from 'react';
 import { useProjectDrafts } from '@/hooks/use-project-drafts';
 import type { ExplorerFile } from '@/components/file-explorer';
+
+const CodeEditor = lazy(() => import('@/components/code-editor'));
 
 /**
  * A pending edit, together with the revision it was written against.
@@ -268,6 +277,15 @@ export default function EditorPanel({
         };
     }, [changedPaths.length]);
 
+    const editorLoading = (
+        <p
+            role="status"
+            className="text-muted-foreground grid min-h-70 place-items-center rounded-2xl border border-dashed text-xs"
+        >
+            Memuat editor…
+        </p>
+    );
+
     return (
         <div className="space-y-3">
             {recovery.length > 0 && (
@@ -409,13 +427,17 @@ export default function EditorPanel({
                     Pilih file untuk mulai mengedit.
                 </p>
             ) : selectedFile.editable ? (
-                <CodeEditor
-                    path={selectedPath}
-                    value={currentValue}
-                    onChange={(value) => setValue(selectedPath, value)}
-                    onSave={save}
-                    readOnly={processing}
-                />
+                <WhenMounted fallback={editorLoading}>
+                    <Suspense fallback={editorLoading}>
+                        <CodeEditor
+                            path={selectedPath}
+                            value={currentValue}
+                            onChange={(value) => setValue(selectedPath, value)}
+                            onSave={save}
+                            readOnly={processing}
+                        />
+                    </Suspense>
+                </WhenMounted>
             ) : (
                 <p className="text-muted-foreground rounded-2xl border border-dashed p-8 text-center text-xs">
                     {selectedPath} bukan file teks, jadi tidak dapat diedit di
