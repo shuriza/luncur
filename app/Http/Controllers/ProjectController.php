@@ -134,6 +134,7 @@ class ProjectController extends Controller
                 'canPublish' => Gate::allows('publish', $project),
                 'isOwner' => $project->user_id === $request->user()->id,
                 'canManageSettings' => Gate::allows('manageSettings', $project),
+                'hasSitePassword' => $project->hasSitePassword(),
                 /*
                  * Only a manager sees the callback URL. It commonly embeds a
                  * provider secret (`hooks.slack.com/services/...`), and a

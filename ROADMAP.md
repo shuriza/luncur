@@ -780,6 +780,29 @@ dengan 23 kapan saja. Alasan: 16/17/22 murah dan langsung menaikkan kualitas;
 
 ## Status terkini
 
+Batch 1–28 selesai. **Batch 28 (kata sandi situs)** memungkinkan pemilik
+dan admin mengunci website yang sudah terbit tanpa mengubah pratinjau
+aplikasi atau tautan berbagi.
+
+### Kontrak Batch 28
+
+- Kata sandi opsional dan bawaan kosong. Proyek lama tetap publik.
+- Hash disimpan di proyek, bukan di rilis, jadi penggantian berlaku segera dan
+  menggugurkan sesi pengunjung yang lama.
+- Gerbang hanya untuk situs yang `isPubliclyServable`. Draft, penangguhan, dan
+  sampah tetap 404.
+- Server memeriksa host dan masa berlaku 14 hari pada cookie HttpOnly.
+  Aset di dalam sandbox memakai token HMAC per revisi selama 6 jam.
+- Tautan berbagi dan pratinjau ruang kerja tidak ikut terkunci.
+
+### Verifikasi Batch 28
+
+- `SitePasswordTest` mencakup situs tanpa kata sandi, buka/salah/ganti/lepas,
+  aset `/v/`, domain kustom, token lintas origin, path balik, batas percobaan,
+  penolakan viewer, dan salinan proyek yang tidak membawa hash.
+- Playwright memeriksa akses pengunjung pada host aplikasi dan domain kustom,
+  termasuk pemuatan CSS relatif dan impor CSS bertingkat di dalam sandbox.
+
 Batch 1–27 selesai. **Batch 27 — riwayat webhook deployment** menambahkan
 status pengiriman yang dapat diperiksa dan dikirim ulang dari pengaturan proyek.
 

@@ -6,6 +6,8 @@ use App\Models\DeploymentWebhookDelivery;
 use App\Models\Project;
 use App\Services\DeploymentWebhookService;
 use App\Services\ProjectReleaseService;
+use App\Services\SitePasswordService;
+use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -22,6 +24,7 @@ class ProjectConfigurationController extends Controller
     public function __construct(
         private ProjectReleaseService $releases,
         private DeploymentWebhookService $webhooks,
+        private SitePasswordService $passwords,
     ) {}
 
     public function update(Request $request, Project $project): RedirectResponse
@@ -60,6 +63,37 @@ class ProjectConfigurationController extends Controller
         $this->webhooks->register($project, $validated['webhook_url'] ?? null);
 
         return back()->with('success', 'URL webhook disimpan.');
+    }
+
+    public function updateSitePassword(Request $request, Project $project): RedirectResponse
+    {
+        Gate::authorize('manageSettings', $project);
+
+        $validated = $request->validate([
+            'password' => [
+                'bail', 'required', 'string', 'min:8', 'confirmed',
+                static function (string $attribute, string $value, Closure $fail): void {
+                    if (strlen($value) > SitePasswordService::MAX_PASSWORD_BYTES) {
+                        $fail('Kata sandi situs maksimal 72 byte.');
+                    } elseif (str_contains($value, "\0")) {
+                        $fail('Kata sandi situs mengandung karakter yang tidak didukung.');
+                    }
+                },
+            ],
+        ]);
+
+        $this->passwords->grant($project, $request->user(), $validated['password']);
+
+        return back()->with('success', 'Kata sandi situs disimpan. Pengunjung yang sudah masuk harus memasukkan kata sandi yang baru.');
+    }
+
+    public function clearSitePassword(Request $request, Project $project): RedirectResponse
+    {
+        Gate::authorize('manageSettings', $project);
+
+        $this->passwords->revoke($project, $request->user());
+
+        return back()->with('success', 'Kata sandi situs dilepas. Website publik terbuka tanpa kata sandi.');
     }
 
     public function rotateWebhookSecret(Request $request, Project $project): RedirectResponse

@@ -129,6 +129,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
     Route::post('projects/{project}/configuration', [ProjectConfigurationController::class, 'update'])
         ->name('projects.configuration');
+    Route::post('projects/{project}/site-password', [ProjectConfigurationController::class, 'updateSitePassword'])
+        ->name('projects.site-password.update');
+    Route::delete('projects/{project}/site-password', [ProjectConfigurationController::class, 'clearSitePassword'])
+        ->name('projects.site-password.destroy');
     Route::post('projects/{project}/webhook', [ProjectConfigurationController::class, 'updateWebhook'])
         ->name('projects.webhook');
     Route::post('projects/{project}/webhook/rotate', [ProjectConfigurationController::class, 'rotateWebhookSecret'])
@@ -210,6 +214,9 @@ Route::get('s/{project}/{path?}', [SiteController::class, 'public'])
     ->where('path', '.*')
     ->name('sites.show');
 
+Route::post('s/{project}/__luncur/unlock', [SiteController::class, 'unlock'])
+    ->name('sites.unlock');
+
 Route::get('sh/{token}/{path?}', [SiteController::class, 'share'])
     ->where('path', '.*')
     ->name('shares.show');
@@ -217,6 +224,11 @@ Route::get('sh/{token}/{path?}', [SiteController::class, 'share'])
 Route::get('p/{token}/{path?}', [SiteController::class, 'capability'])
     ->where('path', '.*')
     ->name('sites.preview');
+
+Route::get('v/{project}/{deployment}/__luncur/{access}/{path?}', [SiteController::class, 'signedAsset'])
+    ->where('access', '[0-9]{10}\.[a-f0-9]{64}')
+    ->where('path', '.*')
+    ->name('sites.signed-asset');
 
 Route::get('v/{project}/{deployment}/{path?}', [SiteController::class, 'versioned'])
     ->where('path', '.*')

@@ -23,6 +23,7 @@ perlu menyiapkan VPS, Nginx, basis data, dan sertifikat sendiri.
 - [Demonstrasi Luncur](#demonstrasi-luncur)
 - [Alur kerja](#alur-kerja)
 - [Kontrak URL publik](#kontrak-url-publik)
+- [Kata sandi situs](#kata-sandi-situs)
 - [Redirect URL](#redirect-url)
 - [API untuk pipeline CI](#api-untuk-pipeline-ci)
 - [Panel operator](#panel-operator)
@@ -368,6 +369,25 @@ tersebut, dan CSP mengizinkan aplikasi membingkai konten dari origin terpisah.
 Capability pratinjau (`/p/{token}`) dan tautan berbagi (`/sh/{token}`) dicabut
 segera saat proyek ditangguhkan atau dipindahkan ke sampah: token yang masih
 berlaku tidak lagi menyajikan apa pun.
+
+---
+
+## Kata sandi situs
+
+Di **Pengaturan proyek**, pemilik atau admin dapat mengunci website yang sudah
+terbit. Pengunjung melihat formulir kata sandi, bukan isi situs, sampai kata
+sandi yang benar dikirim. Sesi itu berlaku 14 hari pada host yang sama, dan
+gugur saat kata sandi diganti atau dilepas.
+
+- Pratinjau di aplikasi dan tautan berbagi tidak meminta kata sandi situs.
+  Keduanya sudah memakai kredensial sendiri.
+- Proyek yang belum terbit, ditangguhkan, atau ada di sampah tetap
+  mengembalikan HTTP 404 tanpa formulir kata sandi.
+- Aset `/v/...` ikut terkunci. URL aset memuat token yang memberi akses ke
+  satu revisi selama 6 jam. Jangan bagikan URL tersebut. Mengganti kata
+  sandi langsung membatalkan token lama.
+- Yang disimpan adalah hash bcrypt. Teks kata sandi tidak masuk activity log,
+  props halaman, atau arsip file.
 
 ---
 
@@ -825,7 +845,7 @@ php vendor/bin/pint --test           # format PHP
 npm run check                        # lint + format frontend
 npm run types:check                  # tsc --noEmit
 npm run build                        # aset produksi
-npm run test:browser                 # 7 tes browser (Playwright)
+npm run test:browser                 # tes browser (Playwright)
 ```
 
 **Tes browser.** Klaim isolasi paling penting — konten yang disajikan tidak dapat

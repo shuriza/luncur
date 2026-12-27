@@ -18,7 +18,7 @@ test.describe('editor workspace', () => {
             page.getByRole('button', { name: 'File & editor' }),
         ).toBeVisible();
 
-        // Open the one file the fixture ships.
+        // Open the entry document.
         await page.getByLabel('Pilih index.html').click();
 
         const editor = page.locator('.cm-content').first();

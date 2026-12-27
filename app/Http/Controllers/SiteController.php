@@ -7,6 +7,7 @@ use App\Models\Project;
 use App\Models\Release;
 use App\Services\ProjectAccessService;
 use App\Services\ProjectTrafficService;
+use App\Services\SitePasswordService;
 use App\Services\SiteResponseService;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\RedirectResponse;
@@ -23,6 +24,7 @@ class SiteController extends Controller
         private SiteResponseService $sites,
         private ProjectAccessService $access,
         private ProjectTrafficService $traffic,
+        private SitePasswordService $passwords,
     ) {}
 
     public function public(Request $request, string $project, ?string $path = null): Response|BinaryFileResponse|StreamedResponse
@@ -36,48 +38,17 @@ class SiteController extends Controller
 
         abort_unless($model instanceof Project && $model->isPubliclyServable(), 404);
 
-        $response = $this->servePublished($model, $path);
-        if ($request->isMethod('GET')
-            && $response->getStatusCode() === 200
-            && str_starts_with((string) $response->headers->get('Content-Type'), 'text/html')
-            && $this->sites->isDocumentRequest($path)) {
-            $normalizedPath = trim(str_replace('\\', '/', rawurldecode($path ?? '')), '/');
-            $this->traffic->recordPublicDocument($model, $normalizedPath);
-        }
-
-        if ($custom instanceof Project) {
-            $canonicalPath = trim(str_replace('\\', '/', rawurldecode($path ?? '')), '/');
-            $response->headers->set(
-                'Link',
-                '<'.rtrim(config('app.url'), '/').'/s/'.$model->slug.($canonicalPath === '' ? '/' : '/'.$canonicalPath).'>; rel="canonical"',
-            );
-            $response->headers->set('X-Luncur-Domain', $request->getHost());
-
-            return $response;
-        }
-
-        return $response;
+        return $this->servePublished($request, $model, $path, $custom instanceof Project);
     }
 
     /** Serve a verified custom host. The host router calls this before path routing. */
-    public function serveCustomDomain(Request $request, Project $project, ?string $path = null): Response|BinaryFileResponse|StreamedResponse
+    public function serveCustomDomain(Request $request, Project $project, ?string $path = null): Response|BinaryFileResponse|StreamedResponse|RedirectResponse
     {
-        $response = $this->servePublished($project, $path);
-        if ($request->isMethod('GET')
-            && $response->getStatusCode() === 200
-            && str_starts_with((string) $response->headers->get('Content-Type'), 'text/html')
-            && $this->sites->isDocumentRequest($path)) {
-            $normalizedPath = trim(str_replace('\\', '/', rawurldecode($path ?? '')), '/');
-            $this->traffic->recordPublicDocument($project, $normalizedPath);
+        if ($request->isMethod('POST') && $this->passwords->isUnlockPath($path)) {
+            return $this->passwords->consume($request, $project, true);
         }
 
-        $response->headers->set(
-            'Link',
-            '<'.rtrim(config('app.url'), '/').'/s/'.$project->slug.($path === null ? '/' : '/'.ltrim($path, '/')).'>; rel="canonical"',
-        );
-        $response->headers->set('X-Luncur-Domain', strtolower($request->getHost()));
-
-        return $response;
+        return $this->servePublished($request, $project, $path, true);
     }
 
     /**
@@ -127,23 +98,55 @@ class SiteController extends Controller
 
         $isOwner = $request->user() !== null && $project->isOwnedBy($request->user());
 
-        abort_unless($published || $isOwner, 404);
+        abort_unless($isOwner || ($published && $this->passwords->unlocked($request, $project)), 404);
 
-        return $this->sites->response(
+        return $this->serveVersioned($project, $deployment, $path);
+    }
+
+    public function signedAsset(Project $project, Deployment $deployment, string $access, ?string $path = null): Response|BinaryFileResponse|StreamedResponse
+    {
+        abort_unless($deployment->project_id === $project->id && $project->isPubliclyServable()
+            && $this->passwords->allowsAssets($project, $deployment->id, $access)
+            && $project->releases()->where('deployment_id', $deployment->id)->exists(), 404);
+
+        return $this->serveVersioned($project, $deployment, $path, $access);
+    }
+
+    private function serveVersioned(Project $project, Deployment $deployment, ?string $path, ?string $access = null): Response|BinaryFileResponse|StreamedResponse
+    {
+        $response = $this->sites->response(
             project: $project,
             deployment: $deployment,
             requestedPath: $path,
             configuration: $this->configurationFor($project, $deployment),
-            assetPrefix: $this->assetPrefix($project, $deployment->id),
+            assetPrefix: $this->assetPrefix($project, $deployment->id, $access),
         );
+
+        if ($project->hasSitePassword()) {
+            $this->passwords->harden($response);
+        }
+
+        return $response;
     }
 
-    private function servePublished(Project $project, ?string $path): Response|BinaryFileResponse|StreamedResponse
+    public function unlock(Request $request, string $project): Response|RedirectResponse
     {
+        $model = $this->sites->resolveBySlug($project);
+        abort_unless($model instanceof Project && $model->isPubliclyServable(), 404);
+
+        return $this->passwords->consume($request, $model, false);
+    }
+
+    private function servePublished(Request $request, Project $project, ?string $path, bool $customHost): Response|BinaryFileResponse|StreamedResponse
+    {
+        if (! $this->passwords->unlocked($request, $project)) {
+            return $this->passwords->gate($request, $project, $path, $customHost);
+        }
+
         $release = $project->publishedRelease;
         abort_unless($release instanceof Release, 404);
 
-        return $this->sites->response(
+        $response = $this->sites->response(
             project: $project,
             deployment: $release->deployment,
             requestedPath: $path,
@@ -152,24 +155,54 @@ class SiteController extends Controller
                 'not_found' => $release->notFoundDocument(),
                 'redirects' => $release->configuration['redirects'] ?? [],
             ],
-            assetPrefix: $this->assetPrefix($project, $release->deployment_id),
+            assetPrefix: $this->assetPrefix($project, $release->deployment_id, customHost: $customHost),
             redirectPrefix: '/s/'.rawurlencode($project->slug).'/',
         );
+
+        if ($project->hasSitePassword()) {
+            $this->passwords->harden($response);
+        }
+
+        if ($request->isMethod('GET')
+            && $response->getStatusCode() === 200
+            && str_starts_with((string) $response->headers->get('Content-Type'), 'text/html')
+            && $this->sites->isDocumentRequest($path)) {
+            $normalizedPath = trim(str_replace('\\', '/', rawurldecode($path ?? '')), '/');
+            $this->traffic->recordPublicDocument($project, $normalizedPath);
+        }
+
+        if ($customHost) {
+            $response->headers->set(
+                'Link',
+                '<'.rtrim(config('app.url'), '/').'/s/'.$project->slug.'/'.ltrim($path ?? '', '/').'>; rel="canonical"',
+            );
+            $response->headers->set('X-Luncur-Domain', strtolower($request->getHost()));
+        }
+
+        return $response;
     }
 
     /**
-     * Absolute asset prefix for published content.
-     *
-     * Root-relative assets are rewritten to a per-revision URL. When content is
-     * served from its own origin, that URL must be absolute, because the
-     * document and its assets no longer share an origin.
+     * A sandboxed document cannot rely on cookies for subresources. Keeping
+     * the original token in the base path preserves it across relative URLs,
+     * CSS imports and nested documents without extending its lifetime.
      */
-    private function assetPrefix(Project $project, string $deploymentId): string
+    private function assetPrefix(Project $project, string $deploymentId, ?string $access = null, bool $customHost = false): string
     {
-        $path = '/v/'.rawurlencode($project->id).'/'.$deploymentId.'/';
         $origin = (string) config('luncur.content_origin', '');
+        if ($customHost && $origin === '') {
+            $origin = (string) config('app.url');
+        }
 
-        return $origin !== '' ? rtrim($origin, '/').$path : $path;
+        $parameters = ['project' => $project, 'deployment' => $deploymentId];
+        if ($project->hasSitePassword()) {
+            $parameters['access'] = $access ?? $this->passwords->assetToken($project, $deploymentId);
+            $path = route('sites.signed-asset', $parameters, false);
+        } else {
+            $path = route('sites.versioned', $parameters, false);
+        }
+
+        return rtrim($origin, '/').$path.'/';
     }
 
     /**

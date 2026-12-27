@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Services\ProjectAccessService;
 use Database\Factories\ProjectFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -26,9 +27,11 @@ use Illuminate\Support\Carbon;
  * @property string|null $suspension_reason
  * @property string|null $webhook_url
  * @property string|null $webhook_secret
+ * @property string|null $site_password
  * @property Carbon|null $deleted_at
  */
 #[Fillable(['name', 'slug', 'working_deployment_id', 'published_release_id', 'configuration'])]
+#[Hidden(['site_password'])]
 class Project extends Model
 {
     /** @use HasFactory<ProjectFactory> */
@@ -133,6 +136,11 @@ class Project extends Model
     public function isPubliclyServable(): bool
     {
         return $this->isPublished() && ! $this->trashed();
+    }
+
+    public function hasSitePassword(): bool
+    {
+        return $this->site_password !== null && $this->site_password !== '';
     }
 
     /** @return array{routing: string, not_found: string|null, redirects: list<array{from: string, to: string, status: int}>} */

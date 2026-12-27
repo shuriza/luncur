@@ -99,10 +99,12 @@ class BrowserFixturesSeeder extends Seeder
         $zip->addFromString('index.html', <<<'HTML'
             <!doctype html>
             <html lang="id">
-            <head><meta charset="utf-8"><title>Fixture</title></head>
+            <head><meta charset="utf-8"><title>Fixture</title><link rel="stylesheet" href="theme.css"></head>
             <body><h1 id="fixture">Fixture content</h1></body>
             </html>
             HTML);
+        $zip->addFromString('theme.css', '@import "/palette.css";');
+        $zip->addFromString('palette.css', '#fixture { color: rgb(23, 91, 147); }');
         $zip->close();
 
         return new UploadedFile($path, 'site.zip', 'application/zip', UPLOAD_ERR_OK, true);

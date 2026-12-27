@@ -53,6 +53,12 @@ final class ActivityActions
     public const RESTORE_FILES = 'restore_files';
 
     // Sharing and access.
+    public const SITE_PASSWORD_ENABLED = 'site_password_enabled';
+
+    public const SITE_PASSWORD_REPLACED = 'site_password_replaced';
+
+    public const SITE_PASSWORD_CLEARED = 'site_password_cleared';
+
     public const SHARE_CREATED = 'share_created';
 
     public const SHARE_REVOKED = 'share_revoked';
@@ -114,6 +120,9 @@ final class ActivityActions
         self::RELEASE_APPROVAL_GATE_CHANGED => 'Gerbang peninjauan rilis diubah',
         self::SCHEDULE_CREATED => 'Publikasi terjadwal dibuat',
         self::SCHEDULE_CANCELLED => 'Publikasi terjadwal dibatalkan',
+        self::SITE_PASSWORD_ENABLED => 'Kata sandi situs dipasang',
+        self::SITE_PASSWORD_REPLACED => 'Kata sandi situs diganti',
+        self::SITE_PASSWORD_CLEARED => 'Kata sandi situs dilepas',
         self::SHARE_CREATED => 'Link pratinjau dibuat',
         self::SHARE_REVOKED => 'Link pratinjau dicabut',
         self::DOMAIN_ADDED => 'Domain ditambahkan',

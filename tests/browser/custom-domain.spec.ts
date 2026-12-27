@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { browserFixture } from './fixtures';
+import { browserFixture, signIn } from './fixtures';
 
 /**
  * A verified custom domain, checked in a real browser.
@@ -24,6 +24,51 @@ test.use({
 });
 
 test.describe('verified custom domain', () => {
+    test('visitors unlock each host separately and load nested styles in the sandbox', async ({
+        page,
+        browser,
+        baseURL,
+    }) => {
+        await signIn(page);
+        await page.goto(`/projects/${browserFixture.projectId}?tab=settings`);
+        const password = 'kunci-pengunjung';
+        await page.getByLabel('Kata sandi baru').fill(password);
+        await page.getByLabel('Ulangi kata sandi').fill(password);
+        await page.getByRole('button', { name: 'Pasang kata sandi' }).click();
+        const remove = page.getByRole('button', { name: 'Lepas kata sandi' });
+        await expect(remove).toBeVisible();
+
+        const visitor = await browser.newPage();
+        const origin = new URL(baseURL ?? '');
+        try {
+            for (const url of [
+                `${origin.origin}/s/${browserFixture.slug}/`,
+                `http://${HOST}:${origin.port}/`,
+            ]) {
+                await visitor.goto(url);
+                await expect(visitor.getByRole('heading')).toHaveText(
+                    'Situs ini terkunci',
+                );
+                await visitor.getByLabel('Kata sandi').fill(password);
+                await visitor
+                    .getByRole('button', { name: 'Buka situs' })
+                    .click();
+                const heading = visitor.locator('#fixture');
+                await expect(heading).toHaveText('Fixture content');
+                await expect
+                    .soft(heading, url)
+                    .toHaveCSS('color', 'rgb(23, 91, 147)');
+            }
+        } finally {
+            await visitor.close();
+            page.once('dialog', (dialog) => dialog.accept());
+            await remove.click();
+            await expect(
+                page.getByRole('button', { name: 'Pasang kata sandi' }),
+            ).toBeVisible();
+        }
+    });
+
     test('serves the site on the custom host', async ({ page, baseURL }) => {
         const origin = new URL(baseURL ?? '');
         const url = `http://${HOST}:${origin.port}/`;

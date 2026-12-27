@@ -28,6 +28,8 @@ import {
 import { toast } from 'sonner';
 import EditorPanel from '@/components/editor-panel';
 import FileExplorer, { type ExplorerFile } from '@/components/file-explorer';
+import InputError from '@/components/input-error';
+import PasswordInput from '@/components/password-input';
 import ProjectAccessPanel, {
     type Domain,
     type Share,
@@ -68,6 +70,10 @@ import {
     update as updateProject,
     webhook as projectWebhook,
 } from '@/routes/projects';
+import {
+    destroy as clearSitePassword,
+    update as updateSitePassword,
+} from '@/routes/projects/site-password';
 import { rotate as rotateWebhook } from '@/routes/projects/webhook';
 import { retry as webhookRetry } from '@/routes/projects/webhook/deliveries';
 import { download as downloadAnalytics } from '@/routes/projects/analytics';
@@ -129,6 +135,7 @@ type Project = {
     canPublish: boolean;
     isOwner: boolean;
     canManageSettings: boolean;
+    hasSitePassword: boolean;
     webhookUrl: string | null;
     hasWebhookSecret: boolean;
     requiresReleaseApproval: boolean;
@@ -392,6 +399,10 @@ export default function ProjectShow({
     });
     const webhook = useForm({
         webhook_url: project.webhookUrl ?? '',
+    });
+    const sitePassword = useForm({
+        password: '',
+        password_confirmation: '',
     });
     const memberInvite = useForm({
         email: '',
@@ -684,6 +695,29 @@ export default function ProjectShow({
         }));
         configure.post(projectConfiguration.url(project.id), {
             preserveScroll: true,
+        });
+    }
+
+    function saveSitePassword(event: FormEvent) {
+        event.preventDefault();
+        sitePassword.post(updateSitePassword.url(project.id), {
+            preserveScroll: true,
+            onSuccess: () => sitePassword.reset(),
+        });
+    }
+
+    function removeSitePassword() {
+        if (
+            !window.confirm(
+                'Lepas kata sandi? Pengunjung bisa membuka situs tanpa kata sandi.',
+            )
+        ) {
+            return;
+        }
+        router.delete(clearSitePassword.url(project.id), {
+            preserveScroll: true,
+            onSuccess: () => sitePassword.resetAndClearErrors(),
+            onError: notifyFailure,
         });
     }
 
@@ -2370,6 +2404,117 @@ export default function ProjectShow({
                                     )}
                                 </section>
                             )}
+
+                        {project.canManageSettings && (
+                            <form
+                                onSubmit={saveSitePassword}
+                                className="luncur-card space-y-4 rounded-2xl p-5 xl:col-span-2"
+                            >
+                                <h2 className="text-sm font-bold">
+                                    Kata sandi situs
+                                </h2>
+                                <p className="text-muted-foreground text-xs leading-relaxed">
+                                    Kata sandi hanya berlaku untuk situs yang
+                                    sudah terbit. Pratinjau dan tautan berbagi
+                                    tetap bisa digunakan. Jika kata sandi
+                                    diganti, pengunjung harus masuk lagi.
+                                </p>
+                                <p className="text-xs font-semibold">
+                                    {project.hasSitePassword
+                                        ? 'Kata sandi aktif.'
+                                        : 'Belum ada kata sandi.'}
+                                </p>
+                                <div>
+                                    <label
+                                        htmlFor="site-password"
+                                        className="mb-1.5 block text-xs font-semibold"
+                                    >
+                                        Kata sandi baru
+                                    </label>
+                                    <PasswordInput
+                                        id="site-password"
+                                        autoComplete="new-password"
+                                        required
+                                        aria-describedby="site-password-hint site-password-error"
+                                        aria-invalid={
+                                            !!sitePassword.errors.password
+                                        }
+                                        value={sitePassword.data.password}
+                                        onChange={(event) =>
+                                            sitePassword.setData(
+                                                'password',
+                                                event.target.value,
+                                            )
+                                        }
+                                        minLength={8}
+                                        maxLength={72}
+                                        className="min-h-11 rounded-lg"
+                                    />
+                                    <p
+                                        id="site-password-hint"
+                                        className="text-muted-foreground mt-1 text-xs"
+                                    >
+                                        Minimal 8 karakter, maksimal 72 byte.
+                                        Emoji bisa memakai beberapa byte.
+                                    </p>
+                                    <InputError
+                                        id="site-password-error"
+                                        className="mt-1 text-xs"
+                                        role="alert"
+                                        message={sitePassword.errors.password}
+                                    />
+                                </div>
+                                <div>
+                                    <label
+                                        htmlFor="site-password-confirmation"
+                                        className="mb-1.5 block text-xs font-semibold"
+                                    >
+                                        Ulangi kata sandi
+                                    </label>
+                                    <PasswordInput
+                                        id="site-password-confirmation"
+                                        required
+                                        autoComplete="new-password"
+                                        value={
+                                            sitePassword.data
+                                                .password_confirmation
+                                        }
+                                        onChange={(event) =>
+                                            sitePassword.setData(
+                                                'password_confirmation',
+                                                event.target.value,
+                                            )
+                                        }
+                                        minLength={8}
+                                        maxLength={72}
+                                        className="min-h-11 rounded-lg"
+                                    />
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                        type="submit"
+                                        disabled={sitePassword.processing}
+                                        className="min-h-11 cursor-pointer rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                                    >
+                                        {sitePassword.processing
+                                            ? 'Menyimpan...'
+                                            : project.hasSitePassword
+                                              ? 'Ganti kata sandi'
+                                              : 'Pasang kata sandi'}
+                                    </button>
+                                    {project.hasSitePassword && (
+                                        <button
+                                            type="button"
+                                            onClick={removeSitePassword}
+                                            disabled={sitePassword.processing}
+                                            className="min-h-11 cursor-pointer rounded-xl border px-4 py-2.5 text-sm font-semibold"
+                                        >
+                                            Lepas kata sandi
+                                        </button>
+                                    )}
+                                </div>
+                            </form>
+                        )}
 
                         {project.canManageSettings && (
                             <form

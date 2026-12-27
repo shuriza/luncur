@@ -6,6 +6,7 @@ use App\Http\Middleware\EnsureVerifiedWhenRequired;
 use App\Http\Middleware\HandleAppearance;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\ServeVerifiedCustomDomain;
+use App\Services\SitePasswordService;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -46,7 +47,8 @@ return Application::configure(basePath: dirname(__DIR__))
             prepend: AuthenticateApiToken::class,
         );
 
-        $middleware->encryptCookies(except: ['appearance', 'sidebar_state']);
+        /** The custom-domain router checks signed visitor cookies before the cookie encrypter runs. */
+        $middleware->encryptCookies(except: ['appearance', 'sidebar_state', SitePasswordService::COOKIE]);
         $middleware->trimStrings(except: [
             fn (Request $request) => $request->is('projects/*/files', 'projects/*/files/*'),
         ]);
