@@ -23,7 +23,10 @@ export const BROWSER_PORT = process.env.BROWSER_PORT ?? '8001';
 
 const fixture = JSON.parse(
     readFileSync(
-        resolve(process.cwd(), 'storage/framework/browser-fixtures.json'),
+        resolve(
+            process.cwd(),
+            'storage/framework/testing/browser/framework/browser-fixtures.json',
+        ),
         'utf8',
     ),
 ) as {

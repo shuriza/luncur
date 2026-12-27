@@ -2,6 +2,8 @@
 
 use App\Billing\ManualCheckoutProvider;
 
+$verification = env('LUNCUR_REQUIRE_EMAIL_VERIFICATION');
+
 return [
     // How long an owner-only preview capability link stays valid, in seconds.
     'preview_ttl' => 900,
@@ -52,10 +54,9 @@ return [
     | mailer writes to the log, so a verification link cannot actually be
     | delivered — enforcing it there would lock every account out.
     */
-    'require_email_verification' => filter_var(
-        env('LUNCUR_REQUIRE_EMAIL_VERIFICATION', env('APP_ENV', 'production') === 'production'),
-        FILTER_VALIDATE_BOOL,
-    ),
+    'require_email_verification' => blank($verification)
+        ? env('APP_ENV', 'production') === 'production'
+        : filter_var($verification, FILTER_VALIDATE_BOOL),
 
     /*
     | Separate origin for published content. When empty, content is served from

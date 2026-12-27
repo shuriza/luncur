@@ -740,7 +740,7 @@ defaultnya mati.
 | `trash_days`                 | `7`                                  | Jendela retensi sebelum `luncur:purge-trash`                 |
 | `default_configuration`      | `{routing: static, not_found: null}` | Konfigurasi serving awal                                     |
 | `operator_emails`            | kosong                               | Allowlist akun operator                                      |
-| `require_email_verification` | `true` di produksi                   | Dapat dimatikan bila email belum dapat dikirim               |
+| `require_email_verification` | `true` di produksi                   | Nilai kosong mengikuti lingkungan aplikasi                   |
 | `content_disk`               | `local`                              | Disk konten durable (`sites/`, `deployments/incoming/`)      |
 | `subscription_grace_days`    | `7`                                  | Jendela tenggang saat pembayaran langganan gagal             |
 | `billing_webhook_secret`     | kosong                               | Secret HMAC untuk `POST /api/billing/webhook`                |
@@ -856,10 +856,10 @@ mengisolasi. Hal yang sama berlaku untuk ruang editor: draf disimpan di IndexedD
 dan preview berjalan di iframe tersandbox, dua hal yang tidak terjangkau sama
 sekali oleh tes HTTP.
 
-Suite-nya berjalan terhadap server dan database SQLite-nya sendiri
-(`database/browser.sqlite`), jadi tidak menyentuh data pengembangan, dan
-fixture-nya dibuat lewat jalur yang sama dengan pengguna sungguhan, bukan baris
-yang ditulis langsung ke tabel. Domain kustom diuji dengan hostname yang
+Playwright memakai server sendiri, database `database/browser.sqlite`, dan
+penyimpanan `storage/framework/testing/browser`. Setiap pengujian ulang
+menyiapkan ulang database dan berkas situs tes. Seeder membuat situs melalui
+alur unggahan dan penerbitan yang dipakai pengguna. Domain kustom diuji dengan hostname yang
 dipetakan ke server tes lewat resolver Chromium sendiri, dan setiap tes semacam
 ini divalidasi dengan negative control agar tidak lolos karena alasan yang salah.
 
@@ -887,13 +887,22 @@ pernah dilanggar:
 
 ## Kesiapan produksi
 
-`php artisan luncur:doctor` melaporkan status yang dapat diamati. Yang perlu
-dikonfigurasi sebelum dipakai publik:
+Jalankan `php artisan luncur:doctor --production` pada server tujuan sebelum
+membuka akses publik. Perintah ini mengembalikan kode keluar 1 bila lingkungan
+masih lokal atau ada pemeriksaan wajib yang gagal. Dalam mode produksi,
+`luncur:doctor` juga menerapkan pemeriksaan keamanan ini tanpa opsi tambahan.
+Pemeriksaan konfigurasi tidak menguji pengiriman email, DNS, atau sertifikat TLS
+secara langsung. Uji tautan verifikasi dan akses situs dari luar server.
 
-- **SMTP nyata.** Bawaan `MAIL_MAILER=log` hanya menulis ke berkas; password
-  reset, verifikasi email, undangan anggota, notifikasi revisi gagal, domain
-  terverifikasi, dan peringatan penyimpanan hampir penuh tidak akan terkirim.
-- **HTTPS + `SESSION_SECURE_COOKIE=true`**, dan `APP_DEBUG=false`.
+- Atur `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL` dengan HTTPS,
+  dan `SESSION_SECURE_COOKIE=true`. Mode produksi selalu menonaktifkan debug
+  dan membatasi cookie sesi ke HTTPS.
+- Pilih layanan pengiriman email, atur `MAIL_FROM_ADDRESS` ke alamat pengirim
+  yang valid, dan aktifkan `LUNCUR_REQUIRE_EMAIL_VERIFICATION=true`. Nilai
+  kosong mengikuti bawaan produksi. `MAIL_MAILER=log` hanya menulis ke berkas.
+- Arahkan `LUNCUR_CONTENT_URL` ke host HTTPS tersendiri tanpa path, misalnya
+  `https://konten.example.org` bila aplikasi di `https://app.example.com`.
+  Konfigurasikan DNS, TLS, serta reverse proxy kedua host ke aplikasi.
 - **Worker antrean + scheduler** bila `LUNCUR_QUEUE_DEPLOYMENTS` diaktifkan,
   dengan `retry_after` lebih besar dari timeout job.
 - **DNS dan TLS** untuk domain kustom. Luncur memverifikasi kepemilikan melalui
@@ -903,8 +912,6 @@ dikonfigurasi sebelum dipakai publik:
   dikonfigurasi di reverse proxy. Permintaan host khusus dipetakan ke proyek
   oleh middleware host setelah TXT lolos; DNS tetap harus diarahkan ke ingress
   itu dan sertifikat TLS harus diterbitkan di sana. TXT bukan bukti TLS.
-- **`LUNCUR_CONTENT_URL`** bila konten publik harus berada di origin terpisah
-  dari aplikasi.
 
 ---
 

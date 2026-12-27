@@ -217,6 +217,8 @@ class ReverseProxyTest extends TestCase
             'mail.default' => 'smtp',
             'mail.from.address' => 'halo@luncur.test',
             'session.secure' => true,
+            'luncur.content_origin' => 'https://konten.luncur.test',
+            'luncur.require_email_verification' => true,
         ]);
 
         $exit = Artisan::call('luncur:doctor');

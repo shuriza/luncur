@@ -15,6 +15,10 @@ export default defineConfig({
     testMatch: '**/*.spec.ts',
     fullyParallel: false,
     workers: 1,
+    // The single-process PHP server handles redirects and nested CSS requests
+    // in sequence. A cold local run can exceed Playwright's default 5 seconds.
+    timeout: 90_000,
+    expect: { timeout: 15_000 },
     reporter: [['list']],
     use: {
         baseURL: `http://127.0.0.1:${process.env.BROWSER_PORT ?? '8001'}`,
@@ -27,6 +31,6 @@ export default defineConfig({
         // build and makes local failures look like missing form controls.
         // Reuse is opt-in for deliberate debugging only.
         reuseExistingServer: process.env.PLAYWRIGHT_REUSE_SERVER === 'true',
-        timeout: 120_000,
+        timeout: 180_000,
     },
 });

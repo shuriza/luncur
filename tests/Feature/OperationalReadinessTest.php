@@ -274,6 +274,8 @@ class OperationalReadinessTest extends TestCase
             'mail.default' => 'smtp',
             'mail.from.address' => 'halo@luncur.test',
             'session.secure' => true,
+            'luncur.content_origin' => 'https://konten.luncur.test',
+            'luncur.require_email_verification' => true,
             // A degraded advisory component: the mailer is fine, but the queue
             // is enabled while still on the sync driver.
             'luncur.queue_deployments' => true,

@@ -1268,6 +1268,83 @@ class OperationsTest extends TestCase
         $this->assertStringContainsString('MAIL_MAILER=log', $output);
     }
 
+    public function test_production_defaults_protect_sessions_and_accounts_when_copying_the_example_environment(): void
+    {
+        $server = $_SERVER;
+        $environment = $_ENV;
+
+        try {
+            $_SERVER['APP_ENV'] = $_ENV['APP_ENV'] = 'production';
+            $_SERVER['APP_DEBUG'] = $_ENV['APP_DEBUG'] = 'true';
+            $_SERVER['SESSION_SECURE_COOKIE'] = $_ENV['SESSION_SECURE_COOKIE'] = 'false';
+            $_SERVER['LUNCUR_REQUIRE_EMAIL_VERIFICATION'] = $_ENV['LUNCUR_REQUIRE_EMAIL_VERIFICATION'] = '';
+
+            $this->assertFalse((require config_path('app.php'))['debug']);
+            $this->assertTrue((require config_path('session.php'))['secure']);
+            $this->assertTrue((require config_path('luncur.php'))['require_email_verification']);
+
+            $_SERVER['APP_ENV'] = $_ENV['APP_ENV'] = 'local';
+
+            $this->assertTrue((require config_path('app.php'))['debug']);
+            $this->assertFalse((require config_path('session.php'))['secure']);
+            $this->assertFalse((require config_path('luncur.php'))['require_email_verification']);
+        } finally {
+            $_SERVER = $server;
+            $_ENV = $environment;
+        }
+    }
+
+    public function test_production_check_rejects_a_development_environment(): void
+    {
+        config([
+            'app.env' => 'local',
+            'app.debug' => true,
+            'app.url' => 'http://localhost',
+            'session.secure' => false,
+            'mail.default' => 'unknown',
+            'mail.from.address' => 'hello@example.com',
+            'luncur.require_email_verification' => false,
+            'luncur.content_origin' => '',
+        ]);
+
+        $this->assertSame(1, Artisan::call('luncur:doctor', ['--production' => true]));
+        $output = $this->doctorOutput();
+
+        foreach (['Mode aplikasi', 'Debug', 'Alamat aplikasi', 'Paksa HTTPS', 'Pengiriman email', 'Alamat pengirim', 'Wajib verifikasi email', 'Origin konten terpisah'] as $label) {
+            $this->assertMatchesRegularExpression('/'.$label.'\s*\|\s*GAGAL/', $output);
+        }
+    }
+
+    #[DataProvider('invalidContentOrigins')]
+    public function test_production_rejects_an_unsafe_content_origin(string $origin): void
+    {
+        config([
+            'app.env' => 'production',
+            'app.url' => 'https://luncur.test',
+            'app.debug' => false,
+            'session.secure' => true,
+            'mail.default' => 'smtp',
+            'mail.from.address' => 'halo@luncur.test',
+            'luncur.require_email_verification' => true,
+            'luncur.content_origin' => $origin,
+        ]);
+
+        $this->assertSame(1, Artisan::call('luncur:doctor'));
+        $this->assertMatchesRegularExpression('/Origin konten terpisah\s*\|\s*GAGAL/', $this->doctorOutput());
+    }
+
+    /** @return array<string, array{string}> */
+    public static function invalidContentOrigins(): array
+    {
+        return [
+            'same host' => ['https://LUNCUR.test:8443'],
+            'insecure' => ['http://konten.test'],
+            'missing host' => ['https://'],
+            'credentials' => ['https://user@konten.test'],
+            'path' => ['https://konten.test/sites'],
+        ];
+    }
+
     public function test_the_doctor_passes_on_a_fully_configured_install(): void
     {
         config([
@@ -1278,9 +1355,10 @@ class OperationsTest extends TestCase
             'app.url' => 'https://luncur.test',
             'session.secure' => true,
             'luncur.content_origin' => 'https://konten.luncur.test',
+            'luncur.require_email_verification' => true,
         ]);
 
-        $exit = Artisan::call('luncur:doctor');
+        $exit = Artisan::call('luncur:doctor', ['--production' => true]);
         $output = Artisan::output();
 
         $this->assertSame(0, $exit);

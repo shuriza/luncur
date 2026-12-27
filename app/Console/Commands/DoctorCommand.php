@@ -20,7 +20,7 @@ use Throwable;
  */
 class DoctorCommand extends Command
 {
-    protected $signature = 'luncur:doctor';
+    protected $signature = 'luncur:doctor {--production : Fail if this instance is not configured for production}';
 
     protected $description = 'Report production readiness of this Luncur installation';
 
@@ -31,6 +31,9 @@ class DoctorCommand extends Command
 
     public function handle(StorageMaintenanceService $maintenance, HealthCheckService $health): int
     {
+        $this->rows = [];
+        $this->failed = false;
+
         $this->checkEnvironment();
         $this->checkUrl();
         $this->checkSecurityHeaders();
@@ -83,6 +86,15 @@ class DoctorCommand extends Command
         );
     }
 
+    private function securityStatus(bool $passes): string
+    {
+        if ($passes) {
+            return 'ok';
+        }
+
+        return $this->option('production') || config('app.env') === 'production' ? 'fail' : 'warn';
+    }
+
     private function checkEnvironment(): void
     {
         $environment = (string) config('app.env');
@@ -90,14 +102,14 @@ class DoctorCommand extends Command
 
         $this->add(
             'Mode aplikasi',
-            $environment === 'production' ? 'ok' : 'warn',
+            $this->securityStatus($environment === 'production'),
             "APP_ENV={$environment}",
         );
 
         // Debug output leaks configuration and stack traces to visitors.
         $this->add(
             'Debug',
-            $debug ? ($environment === 'production' ? 'fail' : 'warn') : 'ok',
+            $this->securityStatus(! $debug),
             $debug ? 'APP_DEBUG=true' : 'APP_DEBUG=false',
         );
 
@@ -109,20 +121,36 @@ class DoctorCommand extends Command
         );
     }
 
+    private function httpsHost(string $url): ?string
+    {
+        if (! filter_var($url, FILTER_VALIDATE_URL)) {
+            return null;
+        }
+
+        $parts = parse_url($url);
+        if (! isset($parts['host']) || strtolower($parts['scheme'] ?? '') !== 'https'
+            || array_intersect_key($parts, array_flip(['user', 'pass', 'query', 'fragment']))
+            || ($parts['path'] ?? '/') !== '/') {
+            return null;
+        }
+
+        return strtolower(rtrim($parts['host'], '.'));
+    }
+
     private function checkUrl(): void
     {
         $url = (string) config('app.url');
-        $secure = str_starts_with($url, 'https://');
+        $secure = $this->httpsHost($url) !== null;
 
         $this->add(
             'Alamat aplikasi',
-            $secure ? 'ok' : 'warn',
-            $secure ? $url : "{$url} — belum HTTPS",
+            $this->securityStatus($secure),
+            $secure ? $url : 'APP_URL harus berupa origin HTTPS yang valid',
         );
 
         $this->add(
             'Paksa HTTPS',
-            config('session.secure') === true ? 'ok' : 'warn',
+            $this->securityStatus(config('session.secure') === true),
             config('session.secure') === true
                 ? 'Cookie sesi hanya lewat HTTPS'
                 : 'SESSION_SECURE_COOKIE belum aktif; cookie sesi bisa terkirim lewat HTTP',
@@ -132,7 +160,7 @@ class DoctorCommand extends Command
     private function checkSecurityHeaders(): void
     {
         $url = (string) config('app.url');
-        $secure = str_starts_with($url, 'https://');
+        $secure = $this->httpsHost($url) !== null;
         $debug = (bool) config('app.debug');
 
         // HSTS is emitted only over TLS, so an insecure APP_URL means browsers
@@ -159,21 +187,23 @@ class DoctorCommand extends Command
     private function checkMail(): void
     {
         $mailer = (string) config('mail.default');
+        $transport = config("mail.mailers.{$mailer}.transport");
+        $canSend = filled($transport) && ! in_array($transport, ['log', 'array'], true);
 
         // The log mailer writes to a file. Registration recovery would silently
         // go nowhere, so this is reported as a failure, not a warning.
         $this->add(
             'Pengiriman email',
-            $mailer === 'log' || $mailer === 'array' ? 'fail' : 'ok',
-            $mailer === 'log' || $mailer === 'array'
-                ? "MAIL_MAILER={$mailer} — tautan verifikasi dan reset password tidak terkirim"
-                : "MAIL_MAILER={$mailer}",
+            $canSend ? 'ok' : 'fail',
+            $canSend
+                ? "MAIL_MAILER={$mailer}"
+                : "MAIL_MAILER={$mailer} — tautan verifikasi dan reset password tidak terkirim",
         );
 
         $from = (string) config('mail.from.address');
         $this->add(
             'Alamat pengirim',
-            $from === '' || str_ends_with($from, 'example.com') ? 'warn' : 'ok',
+            $this->securityStatus(filter_var($from, FILTER_VALIDATE_EMAIL) && ! str_ends_with(strtolower($from), '@example.com')),
             $from === '' ? 'belum diatur' : $from,
         );
 
@@ -184,7 +214,7 @@ class DoctorCommand extends Command
 
         $this->add(
             'Wajib verifikasi email',
-            $required ? 'ok' : 'warn',
+            $this->securityStatus($required),
             $required
                 ? 'LUNCUR_REQUIRE_EMAIL_VERIFICATION aktif — akun harus memverifikasi alamatnya sebelum mengelola proyek'
                 : 'LUNCUR_REQUIRE_EMAIL_VERIFICATION nonaktif — akun tanpa alamat terverifikasi tetap dapat mengelola proyek',
@@ -380,23 +410,15 @@ class DoctorCommand extends Command
     private function checkContentOrigin(): void
     {
         $origin = (string) config('luncur.content_origin', '');
-
-        if ($origin === '') {
-            $this->add(
-                'Origin konten terpisah',
-                'warn',
-                'belum diatur — konten dan aplikasi berbagi origin; sandbox tetap memisahkan eksekusi',
-            );
-
-            return;
-        }
+        $host = $this->httpsHost($origin);
+        $separate = $host !== null && $host !== $this->httpsHost((string) config('app.url'));
 
         $this->add(
             'Origin konten terpisah',
-            str_starts_with($origin, 'https://') ? 'ok' : 'warn',
-            str_starts_with($origin, 'https://')
+            $this->securityStatus($separate),
+            $separate
                 ? $origin
-                : "{$origin} — perlu HTTPS dan reverse proxy ke aplikasi ini",
+                : 'Atur LUNCUR_CONTENT_URL ke origin HTTPS dengan host berbeda dari APP_URL',
         );
     }
 

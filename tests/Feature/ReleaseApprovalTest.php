@@ -15,6 +15,7 @@ use App\Services\ReleaseApprovalService;
 use App\Services\SiteDeploymentService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\File;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 use ZipArchive;
@@ -29,6 +30,27 @@ use ZipArchive;
 class ReleaseApprovalTest extends TestCase
 {
     use RefreshDatabase;
+
+    private string $testStoragePath;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->testStoragePath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'luncur-approval-'.bin2hex(random_bytes(12));
+        File::ensureDirectoryExists($this->testStoragePath);
+        $this->app->useStoragePath($this->testStoragePath);
+        config([
+            'luncur.content_disk' => 'local',
+            'filesystems.disks.local.root' => storage_path('app/private'),
+        ]);
+    }
+
+    protected function tearDown(): void
+    {
+        File::deleteDirectory($this->testStoragePath);
+        parent::tearDown();
+    }
 
     /**
      * The gate is opt-in. Every project that exists today publishes as it
@@ -347,7 +369,7 @@ class ReleaseApprovalTest extends TestCase
     /** @param array<string, string> $files */
     private function zipUpload(array $files): UploadedFile
     {
-        $path = tempnam(sys_get_temp_dir(), 'luncur-approval-');
+        $path = tempnam($this->testStoragePath, 'upload-');
         $zip = new ZipArchive;
         $zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE);
 
